@@ -1,0 +1,32 @@
+fn main() {
+    println!("cargo:rerun-if-changed=../dist");
+    let manifest = tauri_build::AppManifest::new().commands(&[
+        "workspace",
+        "today_store",
+        "today_attention",
+        "today_clock",
+        "focus_workspace",
+        "open_report",
+        "report_bounds",
+        "end_session",
+        "mcp_request",
+        "field_request",
+        "field_verify",
+        "seohan_read",
+        "seohan_gateway",
+        "cancel_mcp",
+        "subscribe_report",
+        "plugin_request",
+        "submit_chat",
+        "stop_chat",
+        "chat_receipt",
+        "issue_photo",
+        "report_issue_photo",
+        "report_event",
+        "site_fetch",
+        "site_cancel",
+        "configure",
+        "diagnose",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).unwrap()
+}

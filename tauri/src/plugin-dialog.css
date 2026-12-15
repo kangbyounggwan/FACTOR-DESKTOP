@@ -1,0 +1,586 @@
+/* Plugin dialogs: sign-in, confirmation code, connect / disconnect results,
+   retryable failures, warnings and server forms share this one look.
+   Everything is namespaced under .plugin-dialog and expects a native
+   <dialog> opened with showModal().
+
+   <dialog class="plugin-dialog" data-tone="error|success|busy|question|danger|info"
+           data-service="figma" data-wide="true|false">
+     <div class="plugin-dialog-inner">
+       <button class="plugin-dialog-close"><svg/></button>
+       <div class="plugin-dialog-icon"><img/> or <svg/>
+         <span class="plugin-dialog-badge"><svg/></span></div>
+       <h2 class="plugin-dialog-title"/>
+       <p class="plugin-dialog-description"/>
+       <div class="plugin-dialog-body"/>
+       <div class="plugin-dialog-actions">
+         <button class="plugin-dialog-secondary"/><button class="plugin-dialog-primary"/>
+       </div>
+     </div>
+   </dialog>
+
+   Body parts: label.plugin-dialog-field (span + input | select | textarea),
+   p.plugin-dialog-hint, p.plugin-dialog-error, div.plugin-dialog-note,
+   input.plugin-dialog-code, pre.plugin-dialog-data.
+   Close button, icon, badge, description, body and secondary button are optional. */
+
+.plugin-dialog {
+  --pd-ink: #18191d;
+  --pd-muted: #666a72;
+  --pd-line: #dcdce0;
+  --pd-soft: #f5f5f5;
+  --pd-hover: #eeeeef;
+  --pd-danger: #b3372f;
+  --pd-danger-ink: #a22c1f;
+  --pd-success: #1a7f4b;
+  --pd-focus: #5790e7;
+  --pd-gap: 16px;
+  --pd-bottom: 28px;
+  box-sizing: border-box;
+  width: min(546px, calc(100vw - 2 * var(--pd-gap)));
+  max-width: none;
+  max-height: calc(100dvh - 2 * var(--pd-gap));
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+  color: var(--pd-ink);
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 8%),
+    0 18px 50px rgb(0 0 0 / 22%);
+  font-size: 15px;
+  line-height: 1.5;
+  text-align: center;
+  user-select: text;
+  -webkit-app-region: no-drag;
+}
+.plugin-dialog[data-wide="true"] {
+  width: min(680px, calc(100vw - 2 * var(--pd-gap)));
+}
+.plugin-dialog::backdrop {
+  /* White content behind reads as about #747474. */
+  background: rgb(20 20 22 / 59%);
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+.plugin-dialog[open] {
+  animation: plugin-dialog-in 0.16s ease-out;
+}
+.plugin-dialog[open]::backdrop {
+  animation: plugin-dialog-fade 0.16s ease-out;
+}
+@keyframes plugin-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+}
+@keyframes plugin-dialog-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes plugin-dialog-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.plugin-dialog *,
+.plugin-dialog *::before,
+.plugin-dialog *::after {
+  box-sizing: border-box;
+}
+
+.plugin-dialog .plugin-dialog-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-height: calc(100dvh - 2 * var(--pd-gap));
+  padding: 56px 40px 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  /* Keep a focused field clear of the sticky actions when the body scrolls.
+     Focus scrolls the caret line, so leave room for a few more lines. */
+  scroll-padding: 16px 0 calc(116px + var(--pd-bottom));
+}
+.plugin-dialog[data-wide="true"] .plugin-dialog-inner {
+  --pd-bottom: 24px;
+  padding: 40px 32px 0;
+}
+/* No icon: the title must not sit under the close button. */
+.plugin-dialog .plugin-dialog-inner > .plugin-dialog-title:first-child,
+.plugin-dialog .plugin-dialog-close + .plugin-dialog-title {
+  margin-top: -12px;
+  padding-inline: 28px;
+}
+
+.plugin-dialog .plugin-dialog-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: #34363b;
+  cursor: pointer;
+}
+.plugin-dialog .plugin-dialog-close svg {
+  width: 17px;
+  height: 17px;
+}
+.plugin-dialog .plugin-dialog-close:hover {
+  background: var(--pd-hover);
+  color: var(--pd-ink);
+}
+
+.plugin-dialog .plugin-dialog-icon {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 20px;
+  border-radius: 14px;
+  background: #111214;
+  color: #fff;
+}
+.plugin-dialog .plugin-dialog-icon > img {
+  display: block;
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+}
+/* The Figma mark is tall and narrow (54:80): 37px high draws it 25x37. */
+.plugin-dialog[data-service="figma"] .plugin-dialog-icon > img {
+  width: 37px;
+  height: 37px;
+}
+.plugin-dialog .plugin-dialog-icon > svg {
+  width: 26px;
+  height: 26px;
+}
+/* Marks drawn in near-black need a light tile. */
+.plugin-dialog:is([data-service="github"], [data-service="sentry"])
+  .plugin-dialog-icon {
+  background: #fff;
+  color: var(--pd-ink);
+  box-shadow: inset 0 0 0 1px var(--pd-line);
+}
+.plugin-dialog .plugin-dialog-badge {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #111214;
+  color: #fff;
+  box-shadow: 0 0 0 2px #fff;
+}
+.plugin-dialog .plugin-dialog-badge svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.6;
+}
+.plugin-dialog[data-tone="success"] .plugin-dialog-badge {
+  background: var(--pd-success);
+}
+.plugin-dialog[data-tone="danger"] .plugin-dialog-badge {
+  background: var(--pd-danger);
+}
+.plugin-dialog[data-tone="busy"] .plugin-dialog-badge svg {
+  animation: plugin-dialog-spin 0.9s linear infinite;
+}
+
+.plugin-dialog .plugin-dialog-title {
+  max-width: 100%;
+  margin: 0;
+  color: var(--pd-ink);
+  font-size: 18px;
+  font-weight: 620;
+  line-height: 1.35;
+  letter-spacing: -0.2px;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.plugin-dialog .plugin-dialog-title:focus {
+  outline: none;
+}
+.plugin-dialog .plugin-dialog-description {
+  max-width: 100%;
+  margin: 6px 0 0;
+  color: var(--pd-muted);
+  font-size: 16px;
+  line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.plugin-dialog .plugin-dialog-body {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  margin-top: 20px;
+  text-align: left;
+}
+.plugin-dialog .plugin-dialog-body > * {
+  min-width: 0;
+  margin: 0;
+}
+.plugin-dialog .plugin-dialog-field {
+  display: grid;
+  gap: 6px;
+  color: #34363b;
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1.4;
+}
+.plugin-dialog .plugin-dialog-field :is(input, select, textarea) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  margin: 0;
+  padding: 0 11px;
+  border: 1px solid var(--pd-line);
+  border-radius: 9px;
+  background: #fff;
+  color: var(--pd-ink);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.plugin-dialog .plugin-dialog-field textarea {
+  height: auto;
+  min-height: 78px;
+  max-height: 220px;
+  padding: 9px 11px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.plugin-dialog .plugin-dialog-field :is(input, textarea)::placeholder {
+  color: #8a8d95;
+}
+.plugin-dialog .plugin-dialog-field :is(input, select, textarea):focus,
+.plugin-dialog .plugin-dialog-code:focus {
+  border-color: var(--pd-focus);
+  outline: 2px solid var(--pd-focus);
+  outline-offset: 0;
+}
+.plugin-dialog
+  :is(
+    .plugin-dialog-field :is(input, select, textarea),
+    .plugin-dialog-code
+  )[aria-invalid="true"] {
+  border-color: #c9543f;
+}
+.plugin-dialog
+  .plugin-dialog-field
+  :is(input, select, textarea):is(:disabled, [readonly]) {
+  background: var(--pd-soft);
+  color: #4d5059;
+}
+.plugin-dialog .plugin-dialog-hint,
+.plugin-dialog .plugin-dialog-error {
+  font-size: 12.5px;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.plugin-dialog .plugin-dialog-hint {
+  color: var(--pd-muted);
+}
+.plugin-dialog .plugin-dialog-error {
+  color: var(--pd-danger-ink);
+}
+.plugin-dialog
+  .plugin-dialog-field
+  + :is(.plugin-dialog-hint, .plugin-dialog-error),
+.plugin-dialog
+  .plugin-dialog-code
+  + :is(.plugin-dialog-hint, .plugin-dialog-error) {
+  margin-top: -6px;
+}
+.plugin-dialog
+  .plugin-dialog-code
+  ~ :is(.plugin-dialog-hint, .plugin-dialog-error) {
+  text-align: center;
+}
+.plugin-dialog .plugin-dialog-note {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--pd-soft);
+  color: #4d5059;
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.plugin-dialog[data-tone="danger"] .plugin-dialog-note {
+  background: #fff5e5;
+  color: #6b450c;
+}
+.plugin-dialog .plugin-dialog-code {
+  display: block;
+  justify-self: center;
+  width: min(100%, 264px);
+  height: 60px;
+  margin: 0;
+  padding: 0 0 0 0.32em;
+  border: 1px solid var(--pd-line);
+  border-radius: 12px;
+  background: #fff;
+  color: var(--pd-ink);
+  font:
+    650 28px/1 ui-monospace,
+    "Cascadia Mono",
+    Consolas,
+    monospace;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.32em;
+  text-align: center;
+}
+/* The hint is ordinary text, not six spaced digits. */
+.plugin-dialog .plugin-dialog-code:placeholder-shown {
+  padding-left: 0;
+}
+.plugin-dialog .plugin-dialog-code::placeholder {
+  color: #9a9da4;
+  font-family: Pretendard, "Malgun Gothic", sans-serif;
+  font-size: 16px;
+  font-weight: 450;
+  letter-spacing: 0;
+}
+.plugin-dialog .plugin-dialog-data {
+  max-height: 200px;
+  padding: 11px 12px;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--pd-soft);
+  color: #34363b;
+  font:
+    12px/1.65 ui-monospace,
+    "Cascadia Mono",
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The actions stay in view while a long body scrolls under them. */
+.plugin-dialog .plugin-dialog-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-self: stretch;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 16px 0 var(--pd-bottom);
+  background: #fff;
+}
+.plugin-dialog .plugin-dialog-inner > :last-child:not(.plugin-dialog-actions) {
+  margin-bottom: var(--pd-bottom);
+}
+.plugin-dialog[data-wide="true"] .plugin-dialog-actions {
+  justify-content: flex-end;
+}
+.plugin-dialog .plugin-dialog-primary,
+.plugin-dialog .plugin-dialog-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 10px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-align: center;
+  word-break: keep-all;
+  cursor: pointer;
+}
+.plugin-dialog .plugin-dialog-primary {
+  background: var(--pd-ink);
+  color: #fff;
+}
+.plugin-dialog .plugin-dialog-primary:hover:not(:disabled) {
+  background: #000;
+  color: #fff;
+}
+.plugin-dialog[data-tone="danger"] .plugin-dialog-primary {
+  background: var(--pd-danger);
+}
+.plugin-dialog[data-tone="danger"] .plugin-dialog-primary:hover:not(:disabled) {
+  background: #932a23;
+}
+.plugin-dialog .plugin-dialog-secondary {
+  background: none;
+  color: var(--pd-ink);
+}
+.plugin-dialog .plugin-dialog-secondary:hover:not(:disabled) {
+  background: var(--pd-hover);
+  color: var(--pd-ink);
+}
+.plugin-dialog :is(.plugin-dialog-primary, .plugin-dialog-secondary):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.plugin-dialog :is(.plugin-dialog-primary, .plugin-dialog-secondary) svg {
+  width: 16px;
+  height: 16px;
+}
+.plugin-dialog
+  :is(
+    .plugin-dialog-primary,
+    .plugin-dialog-secondary,
+    .plugin-dialog-close
+  ):focus-visible {
+  outline: 3px solid var(--pd-focus);
+  outline-offset: 2px;
+}
+
+/* Short and non-wide dialogs: the main button is never narrower than the
+   reference (about 95px) once the window is wide enough for the full layout. */
+@media (min-width: 500px) {
+  .plugin-dialog:not([data-wide="true"]) .plugin-dialog-primary {
+    min-width: 95px;
+  }
+}
+/* Low windows (800x600 and similar): the wide form tightens so name, transport,
+   path, arguments, one error line, the hint and both buttons fit without
+   scrolling. Lower still, the body scrolls under the sticky actions. */
+@media (max-height: 650px) {
+  .plugin-dialog[data-wide="true"] .plugin-dialog-inner {
+    --pd-bottom: 18px;
+    padding-top: 22px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-icon {
+    width: 40px;
+    height: 40px;
+    margin-bottom: 10px;
+    border-radius: 11px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-icon > img {
+    width: 24px;
+    height: 24px;
+  }
+  .plugin-dialog[data-wide="true"][data-service="figma"]
+    .plugin-dialog-icon
+    > img {
+    width: 29px;
+    height: 29px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-icon > svg {
+    width: 21px;
+    height: 21px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-badge {
+    right: -6px;
+    bottom: -6px;
+    width: 19px;
+    height: 19px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-description {
+    margin-top: 3px;
+    font-size: 15px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-body {
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-field {
+    gap: 4px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-field :is(input, select) {
+    height: 36px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-field textarea {
+    min-height: 58px;
+    padding-block: 7px;
+  }
+  .plugin-dialog[data-wide="true"]
+    .plugin-dialog-field
+    + :is(.plugin-dialog-hint, .plugin-dialog-error) {
+    margin-top: -3px;
+  }
+  .plugin-dialog[data-wide="true"]
+    :is(.plugin-dialog-hint, .plugin-dialog-error)
+    + :is(.plugin-dialog-hint, .plugin-dialog-error) {
+    margin-top: -5px;
+  }
+  .plugin-dialog[data-wide="true"] .plugin-dialog-actions {
+    margin-top: 0;
+    padding-top: 12px;
+  }
+}
+@media (max-width: 480px) {
+  .plugin-dialog {
+    --pd-gap: 10px;
+  }
+  .plugin-dialog .plugin-dialog-inner,
+  .plugin-dialog[data-wide="true"] .plugin-dialog-inner {
+    --pd-bottom: 20px;
+    padding: 44px 20px 0;
+  }
+  .plugin-dialog :is(.plugin-dialog-primary, .plugin-dialog-secondary) {
+    flex: 1 1 120px;
+  }
+}
+@media (max-height: 460px) {
+  .plugin-dialog {
+    --pd-gap: 10px;
+  }
+  .plugin-dialog .plugin-dialog-inner,
+  .plugin-dialog[data-wide="true"] .plugin-dialog-inner {
+    --pd-bottom: 18px;
+    padding-top: 32px;
+  }
+  .plugin-dialog .plugin-dialog-icon {
+    margin-bottom: 12px;
+  }
+  .plugin-dialog .plugin-dialog-actions {
+    margin-top: 2px;
+    padding-top: 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .plugin-dialog[open],
+  .plugin-dialog[open]::backdrop,
+  .plugin-dialog[data-tone="busy"] .plugin-dialog-badge svg {
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .plugin-dialog {
+    border: 1px solid CanvasText;
+  }
+  .plugin-dialog .plugin-dialog-icon,
+  .plugin-dialog .plugin-dialog-badge {
+    forced-color-adjust: none;
+  }
+}
+@media print {
+  .plugin-dialog,
+  .plugin-dialog::backdrop {
+    display: none;
+  }
+}

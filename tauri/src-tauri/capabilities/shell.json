@@ -1,0 +1,17 @@
+{
+  "identifier":"shell",
+  "description":"Only the bundled workspace window can access desktop services.",
+  "webviews":["workspace"],
+  "permissions": [
+    "allow-today-store", "allow-today-attention", "allow-today-clock",
+    "allow-workspace", "allow-focus-workspace", "allow-open-report", "allow-report-bounds", "allow-field-request",
+    "allow-end-session", "allow-mcp-request", "allow-seohan-read", "allow-seohan-gateway", "allow-cancel-mcp", "allow-configure",
+    "allow-diagnose", "allow-subscribe-report", "allow-plugin-request", "allow-submit-chat", "allow-stop-chat", "allow-chat-receipt", "allow-issue-photo",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close"
+  ]
+}
