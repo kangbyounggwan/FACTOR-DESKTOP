@@ -13,6 +13,7 @@
     "allow-diagnose", "allow-subscribe-report", "allow-plugin-request", "allow-submit-chat", "allow-stop-chat", "allow-chat-receipt", "allow-issue-photo",
     "allow-skill-watch", "allow-advice-watch", "allow-skill-run", "allow-factor-profile", "allow-factor-profile-save", "allow-run-sessions",
     "allow-api-providers", "allow-api-chat", "allow-api-chat-stop",
+    "allow-gemini-account", "allow-gemini-stream", "allow-gemini-input",
     "allow-agent-link", "allow-agent-chat", "allow-agent-chat-stop",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",

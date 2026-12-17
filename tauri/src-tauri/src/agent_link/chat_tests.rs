@@ -796,6 +796,110 @@ fn gone(pid_file: &Path) -> bool {
     }
 }
 
+/// The opinion of 메티스라이브 with the fake Claude Code: one question from a
+/// folder of its own, nothing resumed, kept or allowed, and an end with the
+/// card it was asked from.
+#[test]
+fn an_opinion_is_one_question_that_is_kept_nowhere() {
+    let Some(exe) = fake() else {
+        eprintln!("skipped: no rustc beside cargo");
+        return;
+    };
+    let root = scratch("opinion");
+    let place = test_place(&root);
+    let dir = place.sessions.join("advice");
+    let shared = Arc::new(Shared::default());
+    acknowledge(&place, true).unwrap();
+    let live = Arc::new(AtomicBool::new(true));
+    let still = live.clone();
+    let adviser = Arc::new(Adviser {
+        shared: shared.clone(),
+        place: place.clone(),
+        model: Some(Model::Opus55),
+        find: found,
+        still: Box::new(move || still.load(Ordering::SeqCst)),
+    });
+    assert!(
+        !adviser.connected(),
+        "an acknowledgement without an active login"
+    );
+    shared.board.lock().unwrap().slots[Tool::Claude.index()].seen =
+        Some((Info::new(Tool::Claude, State::Ready), Instant::now()));
+    let ask = |text: &str| {
+        let (tx, rx) = mpsc::channel();
+        let question = Zeroizing::new(text.to_owned());
+        let asked = adviser.ask(question, move |answer| tx.send(answer).unwrap());
+        (asked, rx)
+    };
+    let answer = |text: &str| {
+        let (_asked, rx) = ask(text);
+        rx.recv_timeout(Duration::from_secs(30)).unwrap()
+    };
+    assert_eq!(
+        answer("계좌 변경 메일").unwrap(),
+        "질문 확인: 계좌 변경 메일\n- 첫째 항목\n- 둘째 항목"
+    );
+    let seen = fs::read_to_string(dir.join("report.txt")).unwrap();
+    let args: Vec<String> = seen
+        .lines()
+        .filter_map(|l| l.strip_prefix("arg="))
+        .map(str::to_owned)
+        .collect();
+    let mut fixed = strings(&launch::argv(
+        Tool::Claude,
+        &Program::Exe(exe),
+        Shape::Chat(None, Some(Model::Opus55), Some(Effort::Low)),
+    ));
+    fixed.push("--no-session-persistence".into());
+    fixed.push("--safe-mode".into());
+    assert_eq!(args, fixed[1..]);
+    assert!(!args.iter().any(|a| NEVER.contains(&a.as_str())));
+    assert!(seen.contains(&format!("cwd={}\n", dir.display())), "{seen}");
+    assert!(seen.ends_with("stdin=계좌 변경 메일\n"), "{seen}");
+    assert_eq!(
+        fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+        chat::OPINION_INSTRUCTIONS
+    );
+    let settings = fs::read_to_string(dir.join(".claude").join("settings.json")).unwrap();
+    assert_eq!(settings, claude_settings(&place.data).unwrap());
+    assert!(!dir.join(".mcp.json").exists());
+    // FACTOR's chat neither waits for it nor learns of it.
+    assert!(shared.board.lock().unwrap().chat.run.is_none());
+
+    assert_eq!(answer("signed out").unwrap_err(), chat::SIGNED_OUT);
+    assert!(shared.board.lock().unwrap().slots[Tool::Claude.index()].stale);
+    assert!(!adviser.connected());
+    shared.board.lock().unwrap().slots[Tool::Claude.index()].stale = false;
+    assert!(answer("limit").unwrap_err().contains("limit"));
+
+    // The card closed: the program and what it started end with it.
+    let child = dir.join("child.txt");
+    let _ = fs::remove_file(&child);
+    let (asked, rx) = ask("slow");
+    let until = Instant::now() + Duration::from_secs(20);
+    while !child.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let began = Instant::now();
+    drop(asked);
+    let ended = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(ended.unwrap_err(), chat::CANCELLED);
+    assert!(began.elapsed() < Duration::from_secs(10));
+    assert!(gone(&child), "the fake's child outlived the card");
+
+    // Another FACTOR login, or Claude Code disconnected: nothing starts.
+    fs::remove_file(dir.join("report.txt")).unwrap();
+    live.store(false, Ordering::SeqCst);
+    assert_eq!(answer("질문").unwrap_err(), EXPIRED);
+    live.store(true, Ordering::SeqCst);
+    assert!(adviser.connected());
+    acknowledge(&place, false).unwrap();
+    assert!(!adviser.connected());
+    assert_eq!(answer("질문").unwrap_err(), ACK);
+    assert!(!dir.join("report.txt").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// The native chat path end to end with the fake Claude Code: the folder,
 /// the launch without a window in a job, the user's environment with
 /// nothing added, the question on standard input, the pieces, the answer,

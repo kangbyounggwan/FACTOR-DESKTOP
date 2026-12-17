@@ -26,6 +26,7 @@ import type {
   ClaudeClient,
   Harness,
   Phase,
+  RunChat,
   Thread,
   Turn,
 } from "./harness-contract";
@@ -90,6 +91,8 @@ const thread = (): Thread => ({
 // Recompute from retained user turns only, including after a company disconnect.
 // Only a linked free-text clarification can replace the opening topic.
 function updateTitle(item: Thread) {
+  // An automation owns its conversation title, even on its first failed run.
+  if (item.automation) return;
   if (!item.turns.length && hasCredential(item.draft)) {
     item.title = "작성 중인 대화";
     return;
@@ -136,6 +139,8 @@ export function useHarness(
     tasks?: import("./chat-tasks").ChatTasks;
     skills?: import("./skills/store").Studio["ask"];
     recorded?: (action: string) => void;
+    // The conversations of automations.
+    runs?: RunChat;
     registrationOnly?: boolean;
     registered?: () => Promise<boolean>;
   },
@@ -208,10 +213,19 @@ export function useHarness(
         h.error = "";
       }
     },
+    open(t: Thread) {
+      if (h.busy || h.current === t) return;
+      keepDraft();
+      h.current = t;
+      h.active = null;
+      h.error = "";
+    },
   });
   // Drafts share the lifetime and retention limit of their own conversation.
   // Moving to an older conversation must not evict the one we are opening.
   function remember(item: Thread, protect?: string) {
+    // The conversation of an automation is kept with its runs.
+    if (item.automation) return;
     const index = h.threads.findIndex((t) => t.id === item.id);
     if (index >= 0) h.threads.splice(index, 1);
     h.threads.unshift(item);
@@ -242,7 +256,7 @@ export function useHarness(
   }
   function keepDraft(protect?: string) {
     const t = h.current;
-    if (t.turns.length) return;
+    if (t.turns.length || t.automation) return;
     const parked = parkedSource(t);
     if (!t.draft.trim() && parked) selectSource(t, parked);
     if (t.draft.trim()) {
@@ -332,6 +346,13 @@ export function useHarness(
     pending = undefined;
     reviewScope = "";
     clearTimeout(receiptTimer);
+    // What the user asked about a run, and its answer, stay with the run.
+    if (
+      phase === "done" &&
+      h.current.automation &&
+      (t.source === "account" || t.source === "factor")
+    )
+      options?.runs?.said(t, h.current);
     if (phase === "done" && options?.recorded && !t.reattached) {
       if (t.skill?.kind === "draft") options.recorded("발주서 초안 작성");
       else if (t.skill?.kind === "find") options.recorded("업무 스킬 검색");
@@ -401,7 +422,10 @@ export function useHarness(
       seenCalls.clear();
     }
     if (target === "gateway") lookups.clear();
-    for (const thread of new Set([...h.threads, h.current])) {
+    // Automation chats live outside the recent chat list. Switching chats
+    // before disconnecting must not leave their company answers or drafts.
+    const runs = options?.runs?.threads() ?? [];
+    for (const thread of new Set([...h.threads, ...runs, h.current])) {
       const affected =
         thread.turns.some(belongs) ||
         thread.target === target ||
@@ -1063,6 +1087,8 @@ export function useHarness(
       if (timing.text === undefined) mark(timing, "text");
       if (reply.unread)
         t.intro = "FACTOR 데이터 연결 실패 · 조회 없이 작성한 답변";
+      else if (reply.unshared)
+        t.intro = "실행 결과 전달 안 함 · 결과 없이 작성한 답변";
       finish(t, "done", reply.text);
     } catch (error) {
       if (!current(t)) return;
@@ -1134,6 +1160,18 @@ export function useHarness(
             companyReply(question, previous)
           ? "business-reply"
           : "user";
+      // The conversation of an automation: a message that asks to run it,
+      // stop it or answer its question goes to the run and to no AI. One
+      // that runs it and asks besides is answered below once the run is
+      // over, with the result it read.
+      const runs = h.current.automation ? options?.runs : undefined;
+      const asked =
+        origin === "user" ? runs?.take(question, h.current) : undefined;
+      if (runs && asked?.kind === "done") {
+        t.source = "local";
+        finish(t, "done", asked.text);
+        return;
+      }
       const prev = lookups.get(h.current.id);
       const data = needsData(question, previous);
       // Gather pure candidates first. No local mutations, authorization
@@ -1155,6 +1193,7 @@ export function useHarness(
       const { route, topic } = await planTurn({
         target: !options?.factor && target === "factor" ? "report" : target,
         origin,
+        automation: asked?.kind === "run" ? "run" : runs ? "thread" : undefined,
         data,
         gateway:
           target === "factor" &&
@@ -1182,6 +1221,37 @@ export function useHarness(
       });
       if (!current(t)) return;
       planningFor.delete(t);
+      if (route === "run" && runs && asked?.kind === "run") {
+        t.source = "run";
+        status(t, "자동화 실행", "running");
+        const refused = await runs.start(t, h.current, asked.conditions);
+        if (!current(t)) return;
+        if (refused) {
+          finish(t, "failed", refused);
+          return;
+        }
+        if (!asked.rest) {
+          finish(t, "done", "");
+          return;
+        }
+        status(t, "실행 결과 기다리는 중", "running");
+        await runs.ended(t, () => current(t));
+        if (!current(t)) return;
+        if (!t.run?.session) {
+          finish(t, "failed", "자동화가 시작되지 않음 · 실행 막대의 안내 확인");
+          return;
+        }
+        // Never route a run result to the common chat or company MCP.
+        if (target !== "claude") return finish(t, "done", "");
+      }
+      if (route === "ask-account") {
+        t.askAccount = true;
+        return finish(
+          t,
+          "setup",
+          "실행 결과 질문은 Claude나 연결한 API에서 답변 · 질문은 전송하지 않음",
+        );
+      }
       if (topic === "open") {
         t.titleSource = "question";
         updateTitle(h.current);
@@ -1320,10 +1390,23 @@ export function useHarness(
         approve(t, plan);
         return;
       }
-      if (route === "claude") {
+      if (route === "claude" || route === "run") {
         if (!options?.claude) {
           t.needsAccount = true;
           return finish(t, "setup", "이 FACTOR 버전에서 사용 중지");
+        }
+        // In the conversation of an automation the latest result goes along,
+        // once the user allows it in a Windows prompt.
+        if (runs) {
+          const session = runs.share(h.current);
+          // A failed or interrupted rerun must never attach an older result.
+          if (t.run && h.current.share !== false && session !== t.run.session)
+            return finish(
+              t,
+              "failed",
+              "이번 실행 결과를 확인하지 못했습니다. 질문은 전송하지 않았습니다.",
+            );
+          t.share = session;
         }
         return await beginClaude(t, options.claude, h.current.id);
       }

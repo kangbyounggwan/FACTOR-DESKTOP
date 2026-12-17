@@ -1,0 +1,6 @@
+{
+  "identifier": "metis-ticket",
+  "description": "Show or stop only the active Metis review and request a fresh 15-minute window.",
+  "webviews": ["metis-ticket"],
+  "permissions": ["allow-gemini-ticket", "core:window:allow-start-dragging"]
+}

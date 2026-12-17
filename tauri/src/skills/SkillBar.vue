@@ -264,18 +264,24 @@ function drafts() {
     <i :class="{ paused: state.phase !== 'recording' }"></i>
     <strong>{{
       state.phase === "choosing"
-        ? "창 선택 중"
+        ? state.scope === "desktop"
+          ? "화면 선택 중"
+          : "창 선택 중"
         : state.phase === "stopping"
           ? "마치는 중"
           : state.phase === "paused"
             ? "일시 정지"
-            : state.window
-              ? "창 녹화 중"
-              : "동작 기록 중"
+            : state.scope === "desktop"
+              ? state.window
+                ? "PC 전체 녹화 중"
+                : "PC 전체 클릭 기록 중"
+              : state.window
+                ? "창 녹화 중"
+                : "동작 기록 중"
     }}</strong>
     <span aria-hidden="true">{{ timestr(state.seconds) }}</span>
     <span>{{ state.steps.length }}단계</span>
-    <span v-if="state.window && state.watching" data-testid="capture-clicks"
+    <span v-if="state.watching" data-testid="capture-clicks"
       >클릭 {{ state.clicks }}건</span
     >
     <span v-else-if="state.lost" data-testid="capture-clicks-lost"

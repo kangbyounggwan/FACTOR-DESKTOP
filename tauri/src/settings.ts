@@ -28,7 +28,7 @@ export const agentSettings = {
 // MCP 및 플러그인 and AI 공급자 계정.
 export const adviceSettings = {
   id: "advice",
-  title: "화면 조언",
+  title: "메티스라이브",
   icon: ScanText,
 } as const;
 export type SettingsSection =
@@ -45,7 +45,7 @@ const keywords: Record<SettingsSection, string> = {
   plugins: "연동 연결 도구 커넥터 승인 권한 플러그인 plugins tools connector",
   agents:
     "AI 계정 Claude Code Codex 클로드 코덱스 ChatGPT 로그인 공급자 모델 터미널 provider accounts",
-  advice: "화면 조언 클릭 드래그 위험 피싱 사기 메일 계좌 검토 advice phishing",
+  advice: "메티스라이브 metis live Gemini 제미나이 재미나이 Google 구글 음성 마이크 자막 창 공유 화면 조언 Claude 클로드 실시간 검토 클릭 드래그 위험 피싱 사기 메일 계좌 검토 advice phishing",
   usage: "도구 호출 요청 횟수 활동 통계 usage",
   privacy: "대화 지우기 보관 초안 기록 삭제 개인정보 보호 privacy data",
 };

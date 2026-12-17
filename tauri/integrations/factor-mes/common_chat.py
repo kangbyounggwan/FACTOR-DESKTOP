@@ -26,6 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from common_chat_graph import compile_graph, events, ModelFailure
 import task_sync
 import desktop_questions
+import desktop_metis
 
 PATH = "/api/chat/desktop/v1/stream"
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -228,12 +229,14 @@ class AnswerStream(StreamingResponse):
                 self.limits.active.discard(self.user)
 
 
-def create_app(issuer, graph, lifespan=None, *, tasks=None, context_enabled=True):
+def create_app(issuer, graph, lifespan=None, *, tasks=None, context_enabled=True, metis=None):
     api = FastAPI(
         docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False, lifespan=lifespan
     )
     limits = Limits()
     task_sync.mount(api, issuer, tasks)
+    # Screen reviews must never claim the user's interactive chat slot.
+    desktop_metis.mount(api, issuer, metis, Limits(), HEADERS, failure, AuthUnavailable, SECRETS)
 
     @api.head(PATH)
     async def capabilities():
@@ -380,7 +383,10 @@ def build(
             await provider.close()
             await http.aclose()
 
-    return create_app(Auth(url, public_key, http), graph, lifespan, tasks=tasks)
+    return create_app(
+        Auth(url, public_key, http), graph, lifespan, tasks=tasks,
+        metis=desktop_metis.compile_review(provider, model),
+    )
 
 
 def from_environment():

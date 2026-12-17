@@ -16,7 +16,8 @@ use tauri::{Manager, Webview};
 
 const BAD: &str = "SKILLS_FORMAT";
 
-/// The control a click step pressed, for an automation to find it again.
+/// The control a click step pressed, for an automation to find it again,
+/// and the program it is in when the whole PC was recorded.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Event {
@@ -26,6 +27,8 @@ struct Event {
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program: Option<Program>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,7 +122,25 @@ struct Automation {
     enabled: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     sign_in: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conditions: Vec<Condition>,
 }
+/// What an automation looks for in each run: days by a rule of the day it
+/// runs, or the entry of one field of a search bar.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Condition {
+    Days { rule: String },
+    Field { name: String, value: String },
+}
+const DAY_RULES: [&str; 6] = [
+    "today",
+    "yesterday",
+    "this-week",
+    "last-week",
+    "this-month",
+    "last-month",
+];
 /// A row of the schedule: a draft to prepare or an automation to run.
 #[derive(Clone)]
 enum Planned {
@@ -238,18 +259,20 @@ fn valid(data: &Library) -> Result<(), String> {
         bounded(s) && !s.contains(['\r', '\n', '\t']) && s.encode_utf16().count() <= most
     };
     let named = |s: &str, most: usize| line(s, most) && !s.trim().is_empty();
+    let program = |p: &Program| {
+        named(&p.file, 64) && !p.file.contains(['/', '\\', ':']) && named(&p.name, 60)
+    };
     let target = |t: &Target| {
         matches!(t.kind.as_str(), "browser" | "program")
             && t.address.as_deref().is_none_or(address)
-            && t.program.as_ref().is_none_or(|p| {
-                named(&p.file, 64) && !p.file.contains(['/', '\\', ':']) && named(&p.name, 60)
-            })
+            && t.program.as_ref().is_none_or(program)
     };
     let event = |e: &Event| {
         ROLES.contains(&e.role.as_str())
             && line(&e.name, 40)
             && e.id.as_deref().is_none_or(ident)
             && e.address.as_deref().is_none_or(address)
+            && e.program.as_ref().is_none_or(program)
     };
     let skill = |s: &Skill| {
         matches!(s.kind.as_str(), "purchase" | "document")
@@ -307,6 +330,11 @@ fn valid(data: &Library) -> Result<(), String> {
                 a.repeat.as_str(),
                 "manual" | "once" | "daily" | "weekdays" | "weekly"
             )
+            && a.conditions.len() <= 6
+            && a.conditions.iter().all(|c| match c {
+                Condition::Days { rule } => DAY_RULES.contains(&rule.as_str()),
+                Condition::Field { name, value } => named(name, 40) && named(value, 80),
+            })
             && data.skills.iter().any(|s| s.id == a.skill_id)
     };
     let runs = data.plans.iter().filter(|p| matches!(p, Planned::Run(_)));
@@ -486,6 +514,7 @@ mod tests {
             "/skills/0/steps/0/event",
             "/skills/0/steps/0/event/id",
             "/skills/0/steps/0/event/address",
+            "/skills/0/steps/0/event/program",
             "/automations/0/signIn",
             "/automations",
         ] {
@@ -525,6 +554,10 @@ mod tests {
                 "/automations/0/target/address",
                 json!(format!("https://mes.example.invalid/{}", "a".repeat(272))),
             ),
+            (
+                "/skills/0/steps/0/event/program",
+                json!({"file":"EXCEL.EXE","name":"Microsoft Excel"}),
+            ),
             ("/skills/0/target/kind", json!("program")),
             ("/skills/0/target/program/file", json!("a".repeat(64))),
             ("/skills/0/target/program/name", json!("가".repeat(60))),
@@ -557,6 +590,18 @@ mod tests {
             ("/skills/0/steps/0/event/id", json!("a".repeat(65))),
             ("/skills/0/steps/0/event/value", json!("홍길동")),
             ("/skills/0/steps/0/event/x", json!(0.5)),
+            (
+                "/skills/0/steps/0/event/program",
+                json!({"file":"C:\\Office\\EXCEL.EXE","name":"Microsoft Excel"}),
+            ),
+            (
+                "/skills/0/steps/0/event/program",
+                json!({"file":"EXCEL.EXE","name":" "}),
+            ),
+            (
+                "/skills/0/steps/0/event/program",
+                json!({"file":"EXCEL.EXE","name":"Excel","args":"/x"}),
+            ),
             ("/skills/0/target/kind", json!("tab")),
             ("/skills/0/target/path", json!("C:\\ERP\\erp.exe")),
             ("/skills/0/target/program/file", json!("")),

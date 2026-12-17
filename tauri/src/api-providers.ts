@@ -281,7 +281,10 @@ export function createAccountChat(
           delta(value);
       };
       try {
-        const reply = await invoke<{ text?: unknown } | null>("api_chat", {
+        const reply = await invoke<{
+          text?: unknown;
+          unshared?: unknown;
+        } | null>("api_chat", {
           generation,
           input: {
             id: t.id,
@@ -289,6 +292,15 @@ export function createAccountChat(
             model: picked.model,
             question: t.question,
             history: histories.get(key) ?? [],
+            // The run whose result goes with the question, once the user
+            // allows it in FACTOR's Windows prompt for this conversation.
+            ...(t.share
+              ? {
+                  run: t.share,
+                  conversation,
+                  offset: -new Date().getTimezoneOffset(),
+                }
+              : {}),
           },
           sink,
         });
@@ -304,7 +316,7 @@ export function createAccountChat(
         );
         if (histories.size > 30)
           histories.delete(histories.keys().next().value!);
-        return { text };
+        return reply?.unshared === true ? { text, unshared: true } : { text };
       } finally {
         active = false;
       }

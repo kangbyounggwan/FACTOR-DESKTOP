@@ -229,4 +229,81 @@ export async function checkSkillsScreens({ page, id, shot, out, send }) {
   assert.doesNotMatch(graph, /한빛정밀|물류 입고|완충 패드 P-130|alpha/);
   await fit("department", true);
   await page.keyboard.press("Escape");
+  // A recording of the whole PC: presses of two programs, without a video.
+  await page.evaluate(() => {
+    const ipc = window.__TAURI_INTERNALS__;
+    const before = ipc.invoke;
+    const press = (name, file, program) => ({
+      kind: "click",
+      ageMs: 0,
+      role: "button",
+      name,
+      hint: "",
+      x: 0.5,
+      y: 0.5,
+      button: "left",
+      program: { file, name: program },
+    });
+    let queue = [];
+    window.qaWatch = [];
+    ipc.invoke = async (cmd, args, options) => {
+      if (cmd !== "skill_watch") return before(cmd, args, options);
+      const { kind, source } = args.request;
+      window.qaWatch.push(source ? kind + " " + source : kind);
+      if (kind === "start")
+        queue = [
+          press("저장", "EXCEL.EXE", "Microsoft Excel"),
+          press("발주 등록", "erp.exe", "사내 ERP"),
+        ];
+      const events = kind === "drain" ? queue.splice(0) : [];
+      return { watching: kind !== "stop", events };
+    };
+  });
+  await click("skills-library");
+  await click("new-skill");
+  await id("capture-dialog")
+    .getByRole("button", { name: "직접 정할 양식" })
+    .click();
+  await id("capture-dept").fill("구매팀");
+  await click("record-scope-desktop");
+  await expect(id("capture-scope")).toContainText(
+    "모든 프로그램에서 누른 항목",
+  );
+  await expect(id("capture-desktop-note")).toContainText("저장하지 않습니다");
+  await expect(id("record-window")).toHaveText("화면 선택 후 녹화");
+  await fit("create-desktop", true);
+  await id("record-actions").click();
+  await expect(id("capture-bar")).toContainText("PC 전체 클릭 기록 중");
+  await expect(id("capture-clicks")).toHaveText("클릭 2건");
+  await id("capture-stop").click();
+  await expect(id("skill-review")).toBeVisible();
+  await expect(id("step-action-0")).toHaveValue(
+    "‘Microsoft Excel’에서 ‘저장’ 버튼 클릭",
+  );
+  await expect(id("step-action-1")).toHaveValue(
+    "‘사내 ERP’에서 ‘발주 등록’ 버튼 클릭",
+  );
+  assert.equal((await page.evaluate(() => window.qaWatch))[0], "start desktop");
+  await fit("review-desktop", true);
+  // Its automation goes through both programs, so it runs on the PC alone.
+  await id("review-name").fill("재고 저장 후 발주 등록");
+  await id("review-purpose").fill("재고를 저장한 뒤 ERP에 발주를 등록합니다.");
+  await id("review-field-0").fill("품번");
+  await id("step-reason-0").fill("재고 수량이 맞는지 먼저 확인합니다.");
+  await id("skill-reviewed").check();
+  await click("register-skill");
+  await expect(id("map-name")).toHaveText("재고 저장 후 발주 등록");
+  await click("skill-automate");
+  await expect(id("automation-program-name")).toHaveText([
+    "Microsoft ExcelEXCEL.EXE",
+    "사내 ERPerp.exe",
+  ]);
+  await expect(id("automation-program")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(id("automation-browser")).toBeDisabled();
+  await expect(id("automation-several")).toContainText("여러 프로그램");
+  await fit("automation-desktop", true);
+  await page.keyboard.press("Escape");
 }

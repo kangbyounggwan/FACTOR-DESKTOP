@@ -1,6 +1,7 @@
 import { onBeforeUnmount, reactive, shallowRef } from "vue";
 import { newSkill, stepLimit, type Skill, type Step } from "./model";
 import {
+  desktopSource,
   organise,
   recorded,
   watchable,
@@ -21,6 +22,8 @@ export type Recording = {
   trace?: Trace;
   summary?: Summary;
 };
+/** One window the user picks, or every window of the PC. */
+export type Scope = "window" | "desktop";
 const maxBytes = 64 * 1024 * 1024;
 const maxTime = 600;
 const full = "기록 한도 " + stepLimit + "단계 도달 · 종료 후 정리";
@@ -29,9 +32,11 @@ const full = "기록 한도 " + stepLimit + "단계 도달 · 종료 후 정리"
 // window is recorded the native watcher adds, for each mouse press inside
 // that window, the role, caption and automation id of the control, the
 // address of the page it is on, the position of the press and the window
-// title, and once the program that owns the window. No OCR, keystroke, typed
+// title, and once the program that owns the window. A recording of the whole
+// PC takes presses in every program but FACTOR and the shell, each with its
+// program, with or without a video of one screen. No OCR, keystroke, typed
 // value, clipboard or DOM text is collected, and presses in other windows
-// are ignored.
+// than a recorded one are ignored.
 export function changedScene(prev: Uint8ClampedArray, next: Uint8ClampedArray) {
   if (!prev.length || prev.length !== next.length) return false;
   let different = 0;
@@ -57,6 +62,7 @@ export function useCapture(ready: (recording: Recording) => void) {
   const state = reactive({
     phase: "idle" as "idle" | "choosing" | "recording" | "paused" | "stopping",
     window: false,
+    scope: "window" as Scope,
     seconds: 0,
     steps: [] as Step[],
     error: "",
@@ -400,13 +406,19 @@ export function useCapture(ready: (recording: Recording) => void) {
     dept: string,
     name: string,
     video: boolean,
+    scope: Scope = "window",
   ) {
     if (state.phase !== "idle") return;
     setup(kind, dept, name);
     const lifetime = epoch;
     state.window = video;
+    state.scope = scope;
     if (!video) {
       startClock();
+      if (scope === "desktop" && watcher) {
+        source = desktopSource;
+        void arm(lifetime);
+      }
       return;
     }
     state.phase = "choosing";
@@ -416,16 +428,18 @@ export function useCapture(ready: (recording: Recording) => void) {
         typeof MediaRecorder === "undefined"
       )
         throw Error("unsupported");
+      const desktop = scope === "desktop";
       const options = {
         video: {
-          displaySurface: "window",
+          displaySurface: desktop ? "monitor" : "window",
           frameRate: { ideal: 8, max: 12 },
           width: { ideal: 1280, max: 1600 },
         },
         audio: false,
-        monitorTypeSurfaces: "exclude",
+        monitorTypeSurfaces: desktop ? "include" : "exclude",
         surfaceSwitching: "exclude",
         systemAudio: "exclude",
+        ...(desktop && { selfBrowserSurface: "exclude" }),
       } as DisplayMediaStreamOptions;
       const selected = await navigator.mediaDevices.getDisplayMedia(options);
       if (lifetime !== epoch) {
@@ -436,12 +450,14 @@ export function useCapture(ready: (recording: Recording) => void) {
       const track = selected.getVideoTracks()[0];
       if (
         !track ||
-        track.getSettings().displaySurface !== "window" ||
+        track.getSettings().displaySurface !==
+          (desktop ? "monitor" : "window") ||
         selected.getAudioTracks().length
       ) {
         clear();
-        state.error =
-          "녹화할 창 하나만 선택하세요. 전체 화면과 브라우저 탭은 저장하지 않습니다.";
+        state.error = desktop
+          ? "PC 전체 녹화는 모니터 화면을 선택하세요. 창 하나만 기록하려면 ‘창 하나’를 고르세요."
+          : "녹화할 창 하나만 선택하세요. 전체 화면과 브라우저 탭은 저장하지 않습니다.";
         state.phase = "idle";
         return;
       }
@@ -482,8 +498,13 @@ export function useCapture(ready: (recording: Recording) => void) {
       });
       rec.start(1000);
       startClock();
-      if (watcher && watchable(track.label)) {
-        source = track.label;
+      const spot = desktop
+        ? desktopSource
+        : watchable(track.label)
+          ? track.label
+          : "";
+      if (watcher && spot) {
+        source = spot;
         void arm(lifetime);
       }
     } catch (err) {

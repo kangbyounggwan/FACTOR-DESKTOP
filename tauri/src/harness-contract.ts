@@ -47,7 +47,25 @@ export interface Turn {
   intro?: string;
   phase: Phase;
   // "account": answered by the user's own Claude Code (AI 공급자 계정).
-  source: "none" | "factor" | "local" | "server" | "mcp" | "claude" | "account";
+  // "run": a run of the automation of the conversation, and nothing more.
+  source:
+    | "none"
+    | "factor"
+    | "local"
+    | "server"
+    | "mcp"
+    | "claude"
+    | "account"
+    | "run";
+  // In the conversation of an automation: the run this turn shows, by its
+  // journal record once that is known; the run a question and its answer
+  // are kept under; the run whose result the question carries to the AI.
+  run?: { session: string; automation: string; scheduled: boolean };
+  about?: string;
+  share?: string;
+  // A question about a run's result sent to FACTOR's own chat, which does
+  // not read it: the turn offers to ask the user's AI account instead.
+  askAccount?: boolean;
   steps: Step[];
   activity?: import("./tool-activity.mjs").ActivityLog;
   approval?: {
@@ -63,6 +81,10 @@ export interface Turn {
 }
 export interface Thread {
   target?: import("./factor-chat").ChatTarget;
+  // The automation whose conversation this is, and whether questions in it
+  // carry its latest result to the user's AI account (on until turned off).
+  automation?: string;
+  share?: boolean;
   savedDrafts?: Partial<Record<import("./factor-chat").ChatTarget, string>>;
   id: string;
   title: string;
@@ -78,7 +100,7 @@ export interface ClaudeClient {
     conversation: string,
     delta: (text: string) => void,
     read?: (event: import("./tool-activity.mjs").ActivityEvent) => void,
-  ): Promise<{ text: string; unread?: boolean }>;
+  ): Promise<{ text: string; unread?: boolean; unshared?: boolean }>;
   // Whether the next answer may read company data, for its time limit.
   reads?(): boolean;
   stop(id: string): Promise<void>;
@@ -105,7 +127,32 @@ export interface Harness {
   changeTarget: (target: import("./factor-chat").ChatTarget) => void;
   newChat: () => void;
   select: (threadId: string) => void;
+  // A conversation kept outside the recent list: an automation's.
+  open: (thread: Thread) => void;
   clear: () => void;
+}
+// What the conversation of an automation asks of its run (skills/conversation.ts).
+export type RunAsk =
+  | {
+      kind: "run";
+      conditions: import("./skills/conditions").Condition[];
+      // What the user asked besides: answered once the run is over.
+      rest: string;
+    }
+  // Carried out at once, or refused, and told in a line.
+  | { kind: "done"; text: string };
+export interface RunChat {
+  threads(): Iterable<Thread>;
+  take(question: string, thread: Thread): RunAsk | undefined;
+  // "" once the run is on its way, else why not.
+  start(
+    turn: Turn,
+    thread: Thread,
+    conditions: import("./skills/conditions").Condition[],
+  ): Promise<string>;
+  ended(turn: Turn, alive: () => boolean): Promise<void>;
+  share(thread: Thread): string | undefined;
+  said(turn: Turn, thread: Thread): void;
 }
 // src/harness.ts exports useHarness(profile:Ref<Profile|undefined>, openLogin:()=>Promise<void>): Harness
 // Returns a Vue reactive object, NOT nested refs. New chats are memory-only.

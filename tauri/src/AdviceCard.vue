@@ -8,7 +8,13 @@ defineProps<{ state: { card: AdviceCard | null; seen: number } }>();
 </script>
 <template>
   <main v-if="state.card" :key="state.seen" class="advice-card">
-    <AdviceReview :review="state.card.review" :app="state.card.app" card />
+    <AdviceReview
+      :review="state.card.review"
+      :app="state.card.app"
+      :opinion="state.card.opinion"
+      :provider="state.card.provider"
+      card
+    />
   </main>
 </template>
 <style>

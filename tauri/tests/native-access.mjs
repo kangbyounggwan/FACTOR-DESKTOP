@@ -57,13 +57,16 @@ if (fixture) {
   assert.match(basename(exe), /^FACTOR [^/\\]+\.exe$/);
   assert.ok(
     !readFileSync(exe).includes("FACTOR_TEST_AUTH_PORT") &&
+      !readFileSync(exe).includes("gemini-fixture-") &&
+      !readFileSync(exe).includes("FACTOR_TEST_LIVE") &&
       !readFileSync(exe).includes("FACTOR_TEST_BUILTIN_EXE"),
     "Release binary contains an issuer fixture",
   );
 }
 const out = resolve(
   ".cache/login-qa",
-  liveOK ? "native-live-ok" : "native-" + mode.slice(2),
+  liveOK ? "native-live-ok" : fixture && process.env.FACTOR_TEST_LIVE === "full" ?
+    "native-gemini-full" : "native-" + mode.slice(2),
 );
 mkdirSync(out, { recursive: true });
 async function listen(server) {
@@ -262,7 +265,7 @@ const env = {
 };
 for (const key of Object.keys(env)) {
   if (
-    /^(SUPABASE|FACTOR|ANTHROPIC|CLAUDE|LANGCHAIN|LANGSMITH|OPENAI|OTEL|AWS|VITE)_/i.test(
+    /^(SUPABASE|FACTOR|ANTHROPIC|CLAUDE|LANGCHAIN|LANGSMITH|OPENAI|OTEL|AWS|VITE|GOOGLE|GEMINI)_/i.test(
       key,
     )
   )
@@ -270,6 +273,8 @@ for (const key of Object.keys(env)) {
 }
 if (fixture) {
   env.FACTOR_TEST_AUTH_PORT = String(await listen(issuer));
+  if (["short", "full"].includes(process.env.FACTOR_TEST_LIVE))
+    env.FACTOR_TEST_LIVE = process.env.FACTOR_TEST_LIVE;
   if (process.env.FACTOR_TEST_BUILTIN_EXE)
     env.FACTOR_TEST_BUILTIN_EXE = process.env.FACTOR_TEST_BUILTIN_EXE;
 }
@@ -428,6 +433,7 @@ try {
       ["today_store", {}],
       ["skill_store", { generation: 1, update: null }],
       ["advice_watch", { generation: 1, request: { kind: "status" } }],
+      ["gemini_account", { generation: 1, request: { kind: "status" } }],
       ["context_store", { generation: 1, update: null }],
       ["work_profile", { generation: 1 }],
       ["open_report", { area, route: "register" }],
@@ -487,7 +493,8 @@ try {
     async function signOut() {
       await id("open-factor-account").click();
       await id("factor-logout").click();
-      await id("factor-logout-confirm").click();
+      if (env.FACTOR_TEST_LIVE) await id("factor-logout-confirm").press("Enter");
+      else await id("factor-logout-confirm").click();
       await gate();
       await expect.poll(() => grants.size).toBe(0);
     }
@@ -495,11 +502,12 @@ try {
       await composer.fill(text);
       await composer.press("Enter");
     }
-    if (!useChat && process.env.FACTOR_TEST_ADVICE === "1") {
+    if (!liveOK && !pair && (env.FACTOR_TEST_LIVE || process.env.FACTOR_TEST_ADVICE === "1")) {
       // Use the real Rust review path, without enabling a global mouse hook.
       async function openAdvice(name) {
         await signIn(name);
         await id("open-factor-account").click();
+        await expect(id("settings-advice")).toHaveText("메티스라이브");
         await id("settings-advice").click();
         await expect(id("advice-mode")).toHaveAttribute("data-state", "off");
         await expect(id("advice-on")).toBeDisabled();
@@ -509,8 +517,15 @@ try {
         await id("settings-close").click();
         await signOut();
       }
+      if (env.FACTOR_TEST_LIVE) {
+        const { checkLive } = await import("./gemini-native.mjs");
+        await checkLive({ page, ctx, wait, problems, shot, id, out, openAdvice, leaveAdvice, long: env.FACTOR_TEST_LIVE === "full" });
+        break verify;
+      }
       const summary = id("advice-domains-summary");
       await openAdvice("alpha");
+      await expect(id("advice-model")).toHaveValue("factor");
+      await expect(id("advice-check-model")).toHaveCount(0);
       await id("advice-domains-edit").click();
       await id("advice-domains-input").fill("alpha.example");
       await id("advice-domains-save").click();
@@ -521,6 +536,27 @@ try {
       await id("advice-check").click();
       await expect(id("advice-verdict")).toHaveText("진행 보류 권장");
       await expect(id("advice-trial")).toContainText("계좌 변경 요청");
+      await id("advice-trial-input").fill("계좌 변경 사기 주의. 송금 전 거래처에 확인하세요.");
+      await expect(id("advice-review")).toHaveCount(0);
+      await id("advice-check").click();
+      await expect(id("advice-verdict")).toBeVisible();
+      await expect(id("advice-finding")).toHaveCount(0);
+      if (useChat) {
+        await id("advice-opinion-toggle").click();
+        await expect(id("advice-opinion-consent")).toContainText("FACTOR 공통 Claude API");
+        await id("advice-opinion-ok").click();
+        await id("advice-trial-input").fill("변경된 계좌를 요구하는 메일에 주의하세요.");
+        await id("advice-check-model").click();
+        await expect(id("advice-opinion")).toHaveAttribute("data-state", "answer");
+        await expect(id("advice-opinion-line")).toHaveCount(3);
+        await expect(id("advice-opinion")).toContainText("예방 목적의 안내");
+        await expect(id("advice-finding")).toContainText("예방 안내");
+        await shot("metis-notice");
+        await id("advice-trial-input").fill("password: synthetic-only");
+        await id("advice-check-model").click();
+        await expect(id("advice-opinion")).toContainText("PC에서만 검토");
+        console.log("PASS Metis WebView2, Rust, pinned TLS, issuer, review graph, synthetic Claude and sensitive text refusal");
+      }
       await expect(id("advice-mode")).toHaveAttribute("data-state", "off");
       assert.equal(
         await page.evaluate(
@@ -533,9 +569,11 @@ try {
       await leaveAdvice();
       await openAdvice("beta");
       await expect(summary).toContainText("없음");
+      await expect(id("advice-check-model")).toHaveCount(0);
       await leaveAdvice();
       await openAdvice("alpha");
       await expect(summary).toHaveText("alpha.example");
+      if (useChat) await expect(id("advice-check-model")).toBeVisible();
       await leaveAdvice();
       console.log(
         "PASS native screen advice, trial privacy and account separation",

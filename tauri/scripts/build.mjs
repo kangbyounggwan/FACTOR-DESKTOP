@@ -102,7 +102,7 @@ const conf = config(profile)
 const { env, removed } = buildEnvironment()
 const auth = desktop ? publicAuth(env) : {}
 if (factorLocal) auth.FACTOR_PUBLIC_CHAT_CA = localChatCA(env.FACTOR_CHAT_LOCAL_CA)
-for(const key of Object.keys(env)) if(/^(?:FACTOR_(?:PUBLIC_)?(?:AUTH|CHAT)_|(?:LOCAL_)?ANTHROPIC_|CLAUDE_|SUPABASE_|LANGSMITH_)/i.test(key)) delete env[key]
+for(const key of Object.keys(env)) if(/^(?:FACTOR_(?:PUBLIC_)?(?:AUTH|CHAT)_|(?:LOCAL_)?(?:ANTHROPIC|GEMINI)_|GOOGLE_(?:API_KEY|GENAI|APPLICATION_CREDENTIALS)|CLAUDE_|SUPABASE_|LANGSMITH_)/i.test(key)) delete env[key]
 // The installed shell tooling must equal the lockfile and the npm archives before any of it runs.
 const shellDependencies = desktop ? verifyDependencies(resolve('.')) : null
 const run = (file, args, environment = env) =>
@@ -117,7 +117,7 @@ await build({
     __REPORT_QUESTIONS__: localReport ? readFileSync('integrations/seohan-pc/report-questions.json','utf8') : '[]',
   },
   envFile: false,
-  build: { emptyOutDir: true, outDir: '.cache/shell', rollupOptions: { input: ['desktop.html', 'advice.html'] } },
+  build: { emptyOutDir: true, outDir: '.cache/shell', rollupOptions: { input: ['desktop.html', 'advice.html', 'live-ticket.html'] } },
 })
 let reportCache = null
 if (track === 'seohan') reportCache = bundle(profile)

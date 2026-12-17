@@ -9,6 +9,7 @@ import { localChatCA } from "../scripts/auth-build.mjs";
 const args = process.argv.slice(2);
 assert.ok(
   !args.length ||
+    (args.length === 1 && ["--gemini", "--gemini-full"].includes(args[0])) ||
     (args.length === 2 && args[0] === "--live-ok-file" && existsSync(args[1])),
   "Optional single paid request requires --live-ok-file and a server-side env file path",
 );
@@ -30,7 +31,7 @@ const ca = resolve(
 const env = { ...process.env };
 for (const name of Object.keys(env)) {
   if (
-    /^(SUPABASE|FACTOR|ANTHROPIC|CLAUDE|LANGCHAIN|LANGSMITH|OPENAI|OTEL|AWS|VITE|WEBVIEW2)_/i.test(
+    /^(SUPABASE|FACTOR|ANTHROPIC|CLAUDE|LANGCHAIN|LANGSMITH|OPENAI|OTEL|AWS|VITE|WEBVIEW2|GEMINI|GOOGLE)_/i.test(
       name,
     )
   )
@@ -74,6 +75,22 @@ function compile(test) {
     );
   assert.equal(binaries.length, 1);
   return binaries[0].executable;
+}
+if (["--gemini", "--gemini-full"].includes(args[0])) {
+  const desktop = compile(true);
+  execFileSync(
+    process.execPath,
+    ["tests/native-access.mjs", "--fixture", desktop],
+    {
+      env: {
+        ...env,
+        FACTOR_TEST_LIVE: args[0] === "--gemini-full" ? "full" : "short",
+      },
+      stdio: "inherit",
+      windowsHide: true,
+    },
+  );
+  process.exit(0);
 }
 const builtin = compile(false);
 execFileSync(builtin, ["--check-mcp"], {

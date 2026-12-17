@@ -27,6 +27,7 @@ import {
   loginsText,
   markNotes,
   marks,
+  programsOf,
   repeats,
   scheduleOf,
   tally,
@@ -45,7 +46,8 @@ const dialog = ref<HTMLDialogElement>();
 const form = reactive(formOf(props.skill, new Date()));
 const problem = ref(""),
   note = ref("");
-const program = computed(() => props.skill.target?.program);
+const programs = computed(() => programsOf(props.skill));
+const program = computed(() => programs.value[0]);
 // Each step's mark by its name, with what a dialog that asks a question
 // changes at run time.
 const rows = computed(() =>
@@ -212,6 +214,7 @@ onBeforeUnmount(() => {
                   type="button"
                   data-testid="automation-browser"
                   :aria-pressed="form.where === 'browser'"
+                  :disabled="programs.length > 1"
                   @click="form.where = 'browser'"
                 >
                   FACTOR 브라우저</button
@@ -231,6 +234,13 @@ onBeforeUnmount(() => {
                 data-testid="automation-no-program"
               >
                 프로그램 정보가 없는 녹화 · 다시 녹화하면 선택 가능
+              </p>
+              <p
+                v-else-if="programs.length > 1"
+                class="sk-muted"
+                data-testid="automation-several"
+              >
+                여러 프로그램을 오가는 업무 · PC 프로그램에서만 실행
               </p>
             </div>
             <template v-if="form.where === 'browser'">
@@ -270,8 +280,20 @@ onBeforeUnmount(() => {
             </template>
             <div v-else-if="program" class="sk-field">
               <span>프로그램</span>
-              <p class="place" data-testid="automation-program-name">
-                {{ program.name }}<small>{{ program.file }}</small>
+              <p
+                v-for="one in programs"
+                :key="one.file"
+                class="place"
+                data-testid="automation-program-name"
+              >
+                {{ one.name }}<small>{{ one.file }}</small>
+              </p>
+              <p
+                v-if="programs.length > 1"
+                class="sk-muted"
+                data-testid="automation-programs"
+              >
+                단계마다 해당 프로그램 창으로 전환 · 실행 전 모두 열어 두기
               </p>
               <p class="sk-muted">실행 전 허용 창 표시 · 허용하면 시작</p>
             </div>

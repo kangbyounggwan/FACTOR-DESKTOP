@@ -49,7 +49,7 @@ pub struct Snapshot {
     items: Vec<Daily>,
 }
 
-fn date_ok(date: &str) -> bool {
+pub(crate) fn date_ok(date: &str) -> bool {
     let bytes = date.as_bytes();
     if bytes.len() != 10
         || bytes[4] != b'-'
@@ -276,17 +276,18 @@ pub fn today_store(
     store(&storage_root(&window)?.join("daily-v1"), &key, update)
 }
 
+/// Lights the taskbar button of a window the user is not in.
+pub(crate) fn attention(frame: &tauri::Window) -> tauri::Result<()> {
+    if frame.is_minimized().unwrap_or(false) || !frame.is_focused().unwrap_or(true) {
+        // No title or user information is sent to the Windows notification area.
+        frame.request_user_attention(Some(UserAttentionType::Informational))?;
+    }
+    Ok(())
+}
 #[tauri::command]
 pub fn today_attention(window: Webview) -> Result<(), String> {
     profile(&window)?;
-    let frame = window.window();
-    if frame.is_minimized().unwrap_or(false) || !frame.is_focused().unwrap_or(true) {
-        // No title or user information is sent to the Windows notification area.
-        frame
-            .request_user_attention(Some(UserAttentionType::Informational))
-            .map_err(|_| "작업 표시줄 알림을 요청하지 못했습니다.")?;
-    }
-    Ok(())
+    attention(&window.window()).map_err(|_| "작업 표시줄 알림을 요청하지 못했습니다.".into())
 }
 
 // WebView timers may be throttled when minimized. Keep a single wall-clock

@@ -6,6 +6,7 @@ import type { ChatTarget } from "./factor-chat";
 export type TurnFacts = {
   target: ChatTarget;
   origin: "user" | "option" | "business-reply";
+  automation?: "run" | "thread";
   data: boolean;
   gateway: "none" | "setup" | "legacy";
   task: "none" | "personal" | "candidate";
@@ -20,6 +21,8 @@ type Route =
   | ChatTarget
   | "business-reply"
   | "blocked-option"
+  | "run"
+  | "ask-account"
   | "review"
   | "setup-gateway"
   | "task"
@@ -42,6 +45,7 @@ function bind(f: TurnFacts): Route | "pending" {
 }
 
 function arbitrate(f: TurnFacts): Route | "pending" {
+  if (f.automation === "run") return "run";
   if (f.skill) return "skill";
   if (f.task === "personal") return f.read && f.data ? "clarify" : "task";
   if (f.builtin) return "builtin";
@@ -54,6 +58,9 @@ function arbitrate(f: TurnFacts): Route | "pending" {
 
 function channel(f: TurnFacts): Route {
   if (f.target === "claude") return "claude";
+  // Never turn a question about a local run into an automatic company read.
+  if (f.automation === "thread" && f.target === "factor" && f.data)
+    return "ask-account";
   if (f.gateway === "setup") return "setup-gateway";
   if (f.gateway === "legacy") return "gateway";
   if (f.target === "factor" && f.data) return "review";
@@ -61,6 +68,7 @@ function channel(f: TurnFacts): Route {
 }
 
 function topic(f: TurnFacts, route: Route | "pending"): Topic {
+  if (f.automation) return "keep";
   if (route === "task" && (f.opening || f.detail)) return "task";
   if (f.opening) return "open";
   if (f.origin === "user" && f.detail && route === "factor") return "refine";

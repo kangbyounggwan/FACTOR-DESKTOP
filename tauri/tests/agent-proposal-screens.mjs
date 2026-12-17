@@ -916,8 +916,12 @@ async function desktopScenes() {
   );
 
   // ── A session in each state of the programs ──
+  // A run opens in the conversation of its automation; its record, with
+  // what it can share, opens from there.
   const openSession = async (name) => {
     await id("recent-run").filter({ hasText: name }).click();
+    await expect(id("run-chat-bar")).toBeVisible();
+    await id("run-turn-record").last().click();
     await expect(id("run-session")).toBeVisible();
     await expect(id("session-title")).toHaveText(name);
   };
@@ -1473,6 +1477,7 @@ async function desktopScenes() {
   await expect(id("recent-fault")).toHaveCount(1);
   await shot("47-recent-fault", null, [1280]);
   await id("recent-run").filter({ hasText: "주간 실적 점검" }).click();
+  await id("run-turn-record").last().click();
   await expect(id("agent-share-claude")).toHaveText("Claude Code로 열기");
   await expect(id("agent-share-codex")).toHaveCount(0);
   // Read again later, the line stays one line.

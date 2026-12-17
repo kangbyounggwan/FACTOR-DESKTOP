@@ -1,6 +1,6 @@
 [package]
 name = "factor-workspace"
-version = "0.10.14"
+version = "0.10.17"
 edition = "2021"
 build = "build.rs"
 
@@ -15,6 +15,8 @@ url = "2"
 rmcp = { version = "3.13", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest-native-tls"] }
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "process", "time", "macros", "net", "io-util"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+futures-util = { version = "0.3", features = ["sink"] }
 base64 = "0.23.1"
 getrandom = "0.3"
 sha2 = "0.10"

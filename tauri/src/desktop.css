@@ -232,6 +232,33 @@
   flex: 1 0 36px;
   align-self: stretch;
 }
+.top .live-review-bar {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  background: #eff7f3;
+  border: 1px solid #cfe4da;
+  border-radius: 9px;
+}
+.top .live-review-bar button {
+  color: #175e49;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 9px;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.top .live-review-bar button + button {
+  color: #972b26;
+}
+.top .live-review-bar button:hover {
+  background: #fff;
+}
+.top .live-review-bar button:focus-visible {
+  outline: 2px solid #2156bd;
+}
 .top h1 {
   font-size: 15px;
   font-weight: 575;

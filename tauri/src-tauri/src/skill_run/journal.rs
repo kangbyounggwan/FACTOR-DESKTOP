@@ -9,8 +9,9 @@
 //! process writes, is one whose process went away. It is told as
 //! interrupted.
 use super::{
-    label, run_id, stamp, Asked, Board, Counts, Kind, Line, Page, Reason, Run, Shared, Shot, State,
-    Table, ASKS, DETAILS, LOG, PAGES, STATUSES, STEPS, TICK,
+    conditions_ok, label, run_id, stamp, Asked, Board, Condition, Counts, Field, Kind, Line, Page,
+    Reason, Run, Shared, Shot, State, Table, ASKS, COLUMNS, DETAILS, FIELDS, KINDS, LOG, OPTIONS,
+    PAGES, ROWS, STATUSES, STEPS, TABLES, TICK,
 };
 use crate::{logins, today};
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,11 @@ pub(super) const STORAGE: &str = "RUNS_STORAGE";
 const FORMAT: &str = "RUNS_FORMAT";
 const MISSING: &str = "RUNS_MISSING";
 const BUSY: &str = "RUNS_BUSY";
-const RUNS: usize = 20;
+const RUNS: usize = 60;
+/// Questions and answers kept under one run, and the bounds of one.
+const TALK: usize = 40;
+const QUESTION: usize = 4000;
+const ANSWER: usize = 16_000;
 /// The sealed file, and the records as written with room for the seal.
 const LIMIT: usize = 4 * 1024 * 1024;
 const ROOM: usize = LIMIT - 64 * 1024;
@@ -79,6 +84,17 @@ struct Kept {
     step: usize,
     page: Page,
 }
+/// A question the user sent in the conversation of an automation after
+/// this run, with the answer it got there and who gave it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Said {
+    id: String,
+    at: u64,
+    question: String,
+    answer: String,
+    by: String,
+}
 /// One run as the journal keeps it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -101,6 +117,14 @@ pub(super) struct Record {
     /// Known once the run is over.
     sent: u32,
     unsure: Vec<usize>,
+    /// What the run looked for, and for each whether a search bar took it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conditions: Vec<Condition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    met: Vec<bool>,
+    /// The conversation that followed it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    talk: Vec<Said>,
 }
 /// The file as written.
 #[derive(Serialize)]
@@ -126,6 +150,7 @@ pub(super) struct Head {
     kind: Kind,
     scheduled: bool,
     labels: Vec<String>,
+    conditions: Vec<Condition>,
 }
 impl Head {
     pub(super) fn new(run: &Run, guard: &logins::Guard) -> Self {
@@ -138,6 +163,7 @@ impl Head {
             kind: run.target.kind,
             scheduled: run.scheduled,
             labels: run.steps.iter().map(|s| guard.fit(&s.label, 140)).collect(),
+            conditions: run.conditions.iter().map(|c| c.kept(guard)).collect(),
         }
     }
 }
@@ -169,6 +195,9 @@ fn record(head: &Head, board: &Board) -> Record {
         unsure: result
             .map_or(&board.unsure, |result| &result.unsure)
             .clone(),
+        conditions: head.conditions.clone(),
+        met: board.met.clone(),
+        talk: vec![],
     }
 }
 /// What the record of a run is made of changes with any of these.
@@ -277,14 +306,22 @@ fn bounded(page: &Page) -> bool {
     };
     let table = |t: &Table| {
         fits(&t.caption, 120)
-            && all(&t.head, 12, 80)
-            && t.rows.len() <= 100
-            && t.rows.iter().all(|row| all(row, 12, 80))
+            && all(&t.head, COLUMNS, 80)
+            && t.rows.len() <= ROWS
+            && t.rows.iter().all(|row| all(row, COLUMNS, 80))
+    };
+    let field = |f: &Field| {
+        label(&f.name, 40)
+            && KINDS.contains(&f.kind.as_str())
+            && fits(&f.value, 80)
+            && all(&f.options, OPTIONS, 40)
     };
     fits(&page.title, 120)
         && fits(&page.address, 300)
         && all(&page.headings, 20, 120)
-        && page.tables.len() <= 4
+        && page.fields.len() <= FIELDS
+        && page.fields.iter().all(field)
+        && page.tables.len() <= TABLES
         && page.tables.iter().all(table)
         && fits(&page.text, 4000)
 }
@@ -335,6 +372,36 @@ fn sound(run: &Record) -> bool {
             .all(|kept| kept.step < steps && bounded(&kept.page))
         && run.unsure.len() <= steps
         && run.unsure.iter().all(|at| *at < steps)
+        && conditions_ok(&run.conditions)
+        && (run.met.is_empty() || run.met.len() == run.conditions.len())
+        && run.talk.len() <= TALK
+        && run.talk.iter().all(said)
+}
+/// The id of a turn, a version 4 UUID in lower case as the renderer makes
+/// one.
+fn turn(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(at, c)| match at {
+            8 | 13 | 18 | 23 => c == b'-',
+            14 => c == b'4',
+            19 => matches!(c, b'8' | b'9' | b'a' | b'b'),
+            _ => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
+        })
+}
+/// A question and answer as the journal keeps them.
+fn said(said: &Said) -> bool {
+    let units = |text: &str| text.encode_utf16().count();
+    let written = |text: &str, most: usize| {
+        units(text) <= most
+            && !text
+                .chars()
+                .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || crate::policy::hidden(c))
+    };
+    turn(&said.id)
+        && !said.question.trim().is_empty()
+        && written(&said.question, QUESTION)
+        && written(&said.answer, ANSWER)
+        && label(&said.by, 80)
 }
 /// A record within its share of the file: table rows are left out, half of
 /// what is left each time, and counted with the rows the page left out.
@@ -573,7 +640,12 @@ impl Ledger for File {
         trim(&mut record);
         let written = self.change(true, |runs| {
             match runs.iter_mut().find(|r| r.id == record.id) {
-                Some(old) => *old = record,
+                // What was said under a run is the conversation's, not the
+                // run's: a run that writes on keeps it.
+                Some(old) => {
+                    record.talk = std::mem::take(&mut old.talk);
+                    *old = record;
+                }
                 None => runs.push(record),
             }
         });
@@ -585,12 +657,24 @@ impl Ledger for File {
 }
 
 fn summary(run: &Record) -> Value {
-    json!({
+    let mut head = json!({
         "id": run.id, "automationId": run.automation_id, "skillId": run.skill_id,
         "name": run.name, "kind": run.kind, "scheduled": run.scheduled,
         "started": run.started, "ended": run.ended, "reason": run.reason,
         "counts": run.counts, "interrupted": run.interrupted,
-    })
+    });
+    if !run.conditions.is_empty() {
+        let told = run.conditions.iter().enumerate().map(|(at, c)| {
+            let mut told = json!(c);
+            told["met"] = json!(run.met.get(at).copied().unwrap_or(false));
+            told
+        });
+        head["conditions"] = Value::Array(told.collect());
+    }
+    if !run.talk.is_empty() {
+        head["talk"] = json!(run.talk.len());
+    }
+    head
 }
 /// A session as the renderer shows it: the summary, what the run said and
 /// read, and its result as a run reply has it once the run is over.
@@ -624,13 +708,77 @@ fn session(run: &Record) -> Value {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Ask {
     List {},
-    Read { id: String },
-    Remove { id: String },
+    Read {
+        id: String,
+    },
+    Remove {
+        id: String,
+    },
+    /// What was said under each run of an automation.
+    Talk {
+        automation: String,
+    },
+    /// A question and its answer, kept under the run.
+    Say {
+        id: String,
+        said: Said,
+    },
+    /// Every run of an automation that is over, with what was said.
+    Erase {
+        automation: String,
+    },
 }
-/// Answers the renderer about the sessions of one login.
-pub(super) fn serve(file: &File, request: Value) -> Result<Value, String> {
+/// Answers the renderer about the sessions of one login. What is said
+/// is blacked out by `guard` before it is kept.
+pub(super) fn serve(
+    file: &File,
+    request: Value,
+    guard: &crate::logins::Guard,
+) -> Result<Value, String> {
     let ask: Ask = serde_json::from_value(request).map_err(|_| FORMAT)?;
     match ask {
+        Ask::Talk { automation } => {
+            let told = file.change(false, |runs| {
+                let mine = runs.iter().filter(|r| r.automation_id == automation);
+                let told = mine.filter(|r| !r.talk.is_empty());
+                told.map(|r| (r.id.clone(), json!(r.talk)))
+                    .collect::<serde_json::Map<_, _>>()
+            })?;
+            Ok(json!({ "talk": told }))
+        }
+        Ask::Say { id, said: told } => {
+            let units = |text: &str| text.encode_utf16().count();
+            let kept = Said {
+                question: guard.fit(&told.question, QUESTION),
+                answer: if units(&told.answer) > ANSWER {
+                    guard.fit(&told.answer, ANSWER - 1) + "…"
+                } else {
+                    guard.mask(&told.answer)
+                },
+                by: guard.fit(&told.by, 80),
+                ..told
+            };
+            if !said(&kept) {
+                return Err(FORMAT.into());
+            }
+            let found = file.change(false, |runs| {
+                let run = runs.iter_mut().find(|r| r.id == id)?;
+                run.talk.retain(|s| s.id != kept.id);
+                run.talk.push(kept);
+                let over = run.talk.len().saturating_sub(TALK);
+                run.talk.drain(..over);
+                Some(())
+            })?;
+            found.ok_or(MISSING)?;
+            Ok(json!({}))
+        }
+        Ask::Erase { automation } => {
+            file.change(false, |runs| {
+                let done = |r: &Record| r.ended.is_some() || r.interrupted;
+                runs.retain(|r| r.automation_id != automation || !done(r));
+            })?;
+            Ok(file.list())
+        }
         Ask::List {} => Ok(file.list()),
         Ask::Read { id } => {
             let found = file.change(false, |runs| runs.iter().find(|r| r.id == id).map(session))?;
@@ -652,6 +800,183 @@ pub(super) fn serve(file: &File, request: Value) -> Result<Value, String> {
             }
             Ok(file.list())
         }
+    }
+}
+
+/// A day and time of the PC's clock `offset` minutes east of UTC, as a
+/// person writes it: 2026-12-18 09:00.
+fn clock(ms: u64, offset: i32) -> String {
+    let minutes = (ms / 60_000) as i64 + i64::from(offset);
+    let (days, minute) = (minutes.div_euclid(1440), minutes.rem_euclid(1440));
+    // Days since 1970-01-01 to the civil date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}",
+        minute / 60,
+        minute % 60
+    )
+}
+/// How a run ended, in a word of the result.
+fn ending(run: &Record) -> &'static str {
+    match run.reason {
+        None => "실행 중",
+        Some(Reason::Finished) => "완료",
+        Some(Reason::Interrupted) => "중단됨",
+        Some(_) => "중지",
+    }
+}
+/// A run as an AI reads it, at most `most` characters: what ran when, what
+/// it looked for and whether the pages took it, then each page it read
+/// with its search bar, its tables and its text. Rows are left out from the
+/// end of the longest tables first, and then text, and the brief says so.
+pub(super) struct Brief {
+    pub(super) name: String,
+    pub(super) when: String,
+    pub(super) pages: usize,
+    pub(super) tables: usize,
+    pub(super) text: String,
+}
+pub(super) fn brief(run: &Record, offset: i32, most: usize) -> Brief {
+    let when = clock(run.started, offset);
+    let mut head = vec![
+        format!("자동화: {}", run.name),
+        format!("실행: {when} · {}", ending(run)),
+    ];
+    if !run.conditions.is_empty() {
+        let told = run.conditions.iter().enumerate().map(|(at, c)| {
+            let what = match c {
+                Condition::Days { from, to } if from == to => format!("기간 {from}"),
+                Condition::Days { from, to } => format!("기간 {from} ~ {to}"),
+                Condition::Field { name, value } => format!("{name} {value}"),
+            };
+            let met = run.met.get(at).copied().unwrap_or(false);
+            if met {
+                what
+            } else {
+                what + "(화면에 적용 안 됨)"
+            }
+        });
+        head.push(format!("조건: {}", told.collect::<Vec<_>>().join(" · ")));
+    }
+    let mut pages: Vec<(Vec<String>, Vec<(Vec<String>, Vec<String>, u32)>, String)> = run
+        .pages
+        .iter()
+        .enumerate()
+        .map(|(at, kept)| {
+            let page = &kept.page;
+            let mut top = vec![format!("\n[화면 {}] {}", at + 1, page.title)];
+            if !page.fields.is_empty() {
+                let bar = page.fields.iter().map(|f| {
+                    if f.value.is_empty() {
+                        f.name.clone()
+                    } else {
+                        format!("{} {}", f.name, f.value)
+                    }
+                });
+                top.push(format!(
+                    "검색 조건: {}",
+                    bar.collect::<Vec<_>>().join(" · ")
+                ));
+            }
+            let tables = page.tables.iter().map(|t| {
+                let head = if t.caption.is_empty() {
+                    vec![]
+                } else {
+                    vec![t.caption.clone()]
+                };
+                let mut lines = head;
+                if !t.head.is_empty() {
+                    lines.push(t.head.join("\t"));
+                }
+                (lines, t.rows.iter().map(|r| r.join("\t")).collect(), t.more)
+            });
+            (top, tables.collect(), page.text.clone())
+        })
+        .collect();
+    let size = |pages: &[(Vec<String>, Vec<(Vec<String>, Vec<String>, u32)>, String)]| {
+        let lines = pages.iter().flat_map(|(top, tables, text)| {
+            let rows = tables.iter().flat_map(|(h, r, _)| h.iter().chain(r));
+            top.iter()
+                .chain(rows)
+                .map(|l| l.chars().count() + 1)
+                .chain([text.chars().count() + 16])
+        });
+        lines.sum::<usize>()
+    };
+    let room = most.saturating_sub(head.iter().map(|l| l.chars().count() + 1).sum::<usize>() + 200);
+    let mut cut = false;
+    while size(&pages) > room {
+        let longest = pages
+            .iter_mut()
+            .flat_map(|(_, tables, _)| tables.iter_mut())
+            .max_by_key(|(_, rows, _)| rows.len());
+        match longest {
+            Some((_, rows, more)) if rows.len() > 5 => {
+                let gone = rows.len() / 4 + 1;
+                rows.truncate(rows.len() - gone);
+                *more = more.saturating_add(gone as u32);
+            }
+            _ => match pages.iter_mut().max_by_key(|(_, _, text)| text.len()) {
+                Some((_, _, text)) if text.chars().count() > 200 => {
+                    let kept: String = text.chars().take(text.chars().count() / 2).collect();
+                    *text = kept + "…";
+                }
+                _ => break,
+            },
+        }
+        cut = true;
+    }
+    let mut out = head;
+    let tables = run.pages.iter().map(|k| k.page.tables.len()).sum();
+    for (top, tables, text) in pages {
+        out.extend(top);
+        for (lines, rows, more) in tables {
+            out.extend(lines);
+            out.extend(rows);
+            if more > 0 {
+                out.push(format!("(외 {more}행 생략)"));
+            }
+        }
+        if !text.trim().is_empty() {
+            out.push(format!("글:\n{text}"));
+        }
+    }
+    if cut {
+        out.push("(길이 한도로 일부 행 생략)".into());
+    }
+    let mut text = out.join("\n");
+    if text.chars().count() > most {
+        text = text
+            .chars()
+            .take(most.saturating_sub(1))
+            .collect::<String>()
+            + "…";
+    }
+    Brief {
+        name: run.name.clone(),
+        when,
+        pages: run.pages.len(),
+        tables,
+        text,
+    }
+}
+impl File {
+    /// The brief of a run of this login, by its id.
+    pub(super) fn brief(&self, id: &str, offset: i32, most: usize) -> Result<Brief, &'static str> {
+        let found = self.change(false, |runs| {
+            runs.iter()
+                .find(|r| r.id == id)
+                .map(|r| brief(r, offset, most))
+        })?;
+        found.ok_or(MISSING)
     }
 }
 
@@ -717,6 +1042,9 @@ mod tests {
             }],
             sent: 2,
             unsure: vec![],
+            conditions: vec![],
+            met: vec![],
+            talk: vec![],
         }
     }
     fn ids(list: &Value) -> Vec<String> {
@@ -727,7 +1055,11 @@ mod tests {
             .collect()
     }
     fn ask(file: &File, request: Value) -> Result<Value, String> {
-        serve(file, request)
+        serve(
+            file,
+            request,
+            &crate::logins::fixture(&[("kim.factory", "Pw!made-up#7")]),
+        )
     }
 
     #[test]
@@ -822,18 +1154,18 @@ mod tests {
     }
 
     #[test]
-    fn twenty_runs_are_kept_and_the_oldest_finished_go_first() {
+    fn sixty_runs_are_kept_and_the_oldest_finished_go_first() {
         let root = scratch();
         let file = File::new(&root, "test", "login-2");
         // The oldest is still going on.
         live().insert(run(0x200, false).id);
         file.put(run(0x200, false));
-        for id in 0x201..0x215 {
+        for id in 0x201..0x23d {
             file.put(run(id, true));
         }
         let list = ask(&file, json!({"kind": "list"})).unwrap();
         let kept = ids(&list);
-        assert_eq!(kept.len(), 20);
+        assert_eq!(kept.len(), RUNS);
         assert_eq!(kept.last().unwrap(), "0000000000000200");
         assert!(!kept.contains(&"0000000000000201".to_string()));
         // It is not removed while it goes on.
@@ -841,8 +1173,151 @@ mod tests {
         assert_eq!(busy, Err(BUSY.into()));
         live().remove(&run(0x200, false).id);
         let list = ask(&file, json!({"kind": "remove", "id": "0000000000000200"})).unwrap();
-        assert_eq!(ids(&list).len(), 19);
+        assert_eq!(ids(&list).len(), RUNS - 1);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_was_said_after_a_run_is_kept_with_it_and_goes_with_it() {
+        let root = scratch();
+        let file = File::new(&root, "test", "login-7");
+        let mut first = run(0x700, true);
+        first.automation_id = "s-day".into();
+        first.conditions = vec![
+            Condition::Days {
+                from: "2026-12-18".into(),
+                to: "2026-12-18".into(),
+            },
+            Condition::Field {
+                name: "작업자".into(),
+                value: "박가상".into(),
+            },
+        ];
+        first.met = vec![true, false];
+        file.put(first.clone());
+        file.put(run(0x701, true));
+        let turn = "0b0a5f4e-3c2d-4e1f-8a9b-1c2d3e4f5a6b";
+        let said = |id: &str, answer: &str| {
+            json!({"id": id, "at": 2_500, "question": "불량 많은 설비는?",
+                "answer": answer, "by": "Claude"})
+        };
+        let say =
+            |id: &str, said: Value| ask(&file, json!({"kind": "say", "id": id, "said": said}));
+        assert_eq!(
+            say(&first.id, said(turn, "CT-01 · Pw!made-up#7")),
+            Ok(json!({}))
+        );
+        // The same turn again takes the place of the first.
+        assert_eq!(say(&first.id, said(turn, "CT-01 3,190 PPM")), Ok(json!({})));
+        // A run that writes on keeps what was said under it.
+        file.put(first.clone());
+        let talk = ask(&file, json!({"kind": "talk", "automation": "s-day"})).unwrap();
+        assert_eq!(
+            talk,
+            json!({"talk": {(first.id.clone()): [said(turn, "CT-01 3,190 PPM")]}})
+        );
+        // The login values a question or an answer holds are blacked out.
+        let other = "1b0a5f4e-3c2d-4e1f-8a9b-1c2d3e4f5a6b";
+        say(&first.id, said(other, "kim.factory 로 접속 · Pw!made-up#7")).unwrap();
+        let kept = ask(&file, json!({"kind": "talk", "automation": "s-day"})).unwrap();
+        let text = kept.to_string();
+        assert!(text.contains("■■■■ 로 접속 · ■■■■"), "{text}");
+        assert!(!text.contains("made-up") && !text.contains("kim.factory"));
+        // The list tells what a run looked for, whether each was taken, and
+        // how much was said under it.
+        let list = ask(&file, json!({"kind": "list"})).unwrap();
+        let head = &list["sessions"][1];
+        assert_eq!(
+            head["conditions"],
+            json!([
+                {"kind": "days", "from": "2026-12-18", "to": "2026-12-18", "met": true},
+                {"kind": "field", "name": "작업자", "value": "박가상", "met": false},
+            ])
+        );
+        assert_eq!(head["talk"], 2);
+        assert!(list["sessions"][0].get("talk").is_none());
+        // Outside the shapes, or to a run there is not, nothing is kept.
+        for bad in [
+            said("not-a-turn", "a"),
+            json!({"id": turn, "at": 1, "question": " ", "answer": "a", "by": "Claude"}),
+            json!({"id": turn, "at": 1, "question": "q", "answer": "a", "by": ""}),
+            json!({"id": turn, "at": 1, "question": "q\u{0}", "answer": "a", "by": "Claude"}),
+            json!({"id": turn, "at": 1, "question": "q", "answer": "a", "by": "Claude", "more": 1}),
+        ] {
+            assert_eq!(say(&first.id, bad.clone()), Err(FORMAT.into()), "{bad}");
+        }
+        assert_eq!(
+            say("0000000000000799", said(turn, "a")),
+            Err(MISSING.into())
+        );
+        // A long question is cut to its bound.
+        let long = json!({"id": other, "at": 1, "question": "가".repeat(4001),
+            "answer": "a", "by": "Claude"});
+        say(&first.id, long).unwrap();
+        let kept = ask(&file, json!({"kind": "talk", "automation": "s-day"})).unwrap();
+        let question = kept["talk"][&first.id][1]["question"].as_str().unwrap();
+        assert_eq!(question.chars().count(), QUESTION);
+        // A long answer is cut and marked so.
+        say(&first.id, said(turn, &"답".repeat(20_000))).unwrap();
+        let kept = ask(&file, json!({"kind": "talk", "automation": "s-day"})).unwrap();
+        let answer = kept["talk"][&first.id][1]["answer"].as_str().unwrap();
+        assert_eq!(answer.chars().count(), ANSWER);
+        assert!(answer.ends_with('…'));
+        // Erasing the conversation takes every run of it that is over.
+        let list = ask(&file, json!({"kind": "erase", "automation": "s-day"})).unwrap();
+        assert_eq!(ids(&list), ["0000000000000701"]);
+        assert_eq!(
+            ask(&file, json!({"kind": "talk", "automation": "s-day"})),
+            Ok(json!({"talk": {}}))
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_brief_tells_an_ai_what_a_run_looked_for_and_read_within_its_length() {
+        let mut one = run(0x710, true);
+        one.name = "생산 일일 점검".into();
+        one.started = 1_766_016_000_000; // 2025-12-18 00:00 UTC
+        one.conditions = vec![Condition::Field {
+            name: "교대".into(),
+            value: "야간".into(),
+        }];
+        one.met = vec![false];
+        one.pages[0].page.fields = vec![Field {
+            name: "작업자".into(),
+            kind: "list".into(),
+            value: "박가상".into(),
+            options: vec![],
+        }];
+        one.pages[0].page.tables = vec![Table {
+            caption: String::new(),
+            head: vec!["설비".into(), "생산수량".into()],
+            rows: (0..400)
+                .map(|n| vec![format!("CT-{n:02}"), "100".into()])
+                .collect(),
+            more: 0,
+        }];
+        let told = brief(&one, 9 * 60, 100_000);
+        assert_eq!(
+            (told.when.as_str(), told.pages, told.tables),
+            ("2025-12-18 09:00", 1, 1)
+        );
+        let lines: Vec<&str> = told.text.lines().collect();
+        assert_eq!(lines[0], "자동화: 생산 일일 점검");
+        assert_eq!(lines[1], "실행: 2025-12-18 09:00 · 완료");
+        assert_eq!(lines[2], "조건: 교대 야간(화면에 적용 안 됨)");
+        assert!(told
+            .text
+            .contains("[화면 1] 현황\n검색 조건: 작업자 박가상\n설비\t생산수량\nCT-00\t100"));
+        // Within a length: rows go from the end, and the brief says so.
+        let short = brief(&one, 0, 2_000);
+        assert!(short.text.chars().count() <= 2_000);
+        assert!(short.text.contains("CT-00	100") && !short.text.contains("CT-399"));
+        assert!(short.text.contains("행 생략)"));
+        assert!(short.text.ends_with("(길이 한도로 일부 행 생략)"));
+        // Times on the PC's clock, west of UTC as well.
+        assert_eq!(clock(1_766_016_000_000, -5 * 60), "2025-12-17 19:00");
+        assert_eq!(clock(951_782_400_000, 0), "2000-02-29 00:00");
     }
 
     #[test]
@@ -1032,7 +1507,9 @@ mod tests {
         assert_eq!(ids(&list), ["0000000000000703", "0000000000000700"]);
         assert!(list.get("error").is_none());
         // Of more than a journal holds the newest stay.
-        let many: Vec<Value> = (0..25).map(|n| json!(run(0x710 + n, true))).collect();
+        let many: Vec<Value> = (0..RUNS as u64 + 5)
+            .map(|n| json!(run(0x710 + n, true)))
+            .collect();
         seal(&file, json!({"v": 1, "runs": many}));
         let kept = ids(&ask(&file, json!({"kind": "list"})).unwrap());
         assert_eq!(kept.len(), RUNS);

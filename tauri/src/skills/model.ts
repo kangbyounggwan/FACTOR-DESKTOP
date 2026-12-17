@@ -57,6 +57,11 @@ export function addressOk(text: string) {
   );
 }
 const address = z.string().refine(addressOk);
+// A program by its executable's file name and the name it shows.
+export const programSchema = z.strictObject({
+  file: label(64).refine((s) => !/[\\/:]/.test(s)),
+  name: label(60),
+});
 export const stepEventSchema = z.strictObject({
   role: z.enum(roles),
   name: plain(40).refine((s) => !/[\r\n\t]/u.test(s)),
@@ -66,16 +71,14 @@ export const stepEventSchema = z.strictObject({
     .refine((s) => !/\d{4}/.test(s))
     .optional(),
   address: address.optional(),
+  // The program pressed in, in a recording of the whole PC. An automation
+  // goes to its window before the press.
+  program: programSchema.optional(),
 });
 export type StepEvent = z.infer<typeof stepEventSchema>;
 export const targetSchema = z.strictObject({
   kind: z.enum(["browser", "program"]),
-  program: z
-    .strictObject({
-      file: label(64).refine((s) => !/[\\/:]/.test(s)),
-      name: label(60),
-    })
-    .optional(),
+  program: programSchema.optional(),
   address: address.optional(),
 });
 export type Target = z.infer<typeof targetSchema>;
@@ -170,6 +173,26 @@ const planSchema = z.strictObject({
   enabled: z.boolean(),
 });
 export type Plan = z.infer<typeof planSchema>;
+// What an automation looks for in each of its runs beside its steps: days
+// by a rule of the day it runs, or the entry of one field of a search bar.
+export const dayRules = [
+  "today",
+  "yesterday",
+  "this-week",
+  "last-week",
+  "this-month",
+  "last-month",
+] as const;
+const conditionName = (n: number) =>
+  plain(n).refine((s) => !!s.trim() && !/[\r\n\t]/u.test(s));
+export const savedConditionSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("days"), rule: z.enum(dayRules) }),
+  z.strictObject({
+    kind: z.literal("field"),
+    name: conditionName(40),
+    value: conditionName(80),
+  }),
+]);
 export const automationSchema = z.strictObject({
   id,
   skillId: id,
@@ -183,6 +206,7 @@ export const automationSchema = z.strictObject({
   lastDay: planSchema.shape.lastDay,
   enabled: z.boolean(),
   signIn: z.boolean().optional(),
+  conditions: z.array(savedConditionSchema).min(1).max(6).optional(),
 });
 export type Automation = z.infer<typeof automationSchema>;
 // What leaves the review as a document or a draft: the procedure alone,

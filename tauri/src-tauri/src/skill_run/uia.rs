@@ -3,10 +3,12 @@
 //! reaches the program as a click, with no pointer or key input and without
 //! bringing its window to the front. Nothing is typed but a sign-in from the
 //! logins file, set as the value of the two fields themselves, which alone
-//! may bring the window forward. The program is the user's own: its window
-//! is never moved or closed, controls are read only to find the one to
-//! press and what the dialog around it says, and nothing but the window
-//! title and such a dialog's words is handed on.
+//! may bring the window forward. A run through several programs puts the
+//! window of the next one before the others, since a covered page takes no
+//! press, and leaves the focus where it is. The program is the user's own:
+//! its window is never moved or closed, controls are read only to find the
+//! one to press and what the dialog around it says, and nothing but the
+//! window title and such a dialog's words is handed on.
 use super::{
     cdp::line, classify, held, sign_in_form, submit, whereabouts, Act, Acted, Driver, Evidence,
     Halt, Notice, Page, Plan, Program, Said, Where, WORDS,
@@ -59,8 +61,9 @@ use windows::Win32::{
         WindowsAndMessaging::{
             EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetWindow,
             GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-            IsWindow, IsWindowVisible, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, WS_DISABLED,
-            WS_EX_TOOLWINDOW,
+            IsWindow, IsWindowVisible, SetWindowPos, ShowWindowAsync, GWL_EXSTYLE, GWL_STYLE,
+            GW_OWNER, HWND_NOTOPMOST, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+            SWP_NOSIZE, SW_SHOWNOACTIVATE, WS_DISABLED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         },
     },
 };
@@ -452,6 +455,24 @@ fn shown(window: HWND) -> bool {
 fn iconic(window: HWND) -> bool {
     // SAFETY: handle query only.
     unsafe { IsIconic(window) }.as_bool()
+}
+/// Puts a window before the others, out of the taskbar when it is minimised,
+/// and gives it no focus. The system may keep a program in the background
+/// from going above the window in front, so the window is made topmost and at
+/// once an ordinary one again, which leaves it there.
+fn raise(window: HWND) {
+    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    // SAFETY: requests to the thread of the window. A stale handle is refused.
+    unsafe {
+        if iconic(window) {
+            let _ = ShowWindowAsync(window, SW_SHOWNOACTIVATE);
+        }
+        if style(window, true) & WS_EX_TOPMOST.0 == 0 {
+            for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(window, Some(place), 0, 0, 0, 0, keep);
+            }
+        }
+    }
 }
 fn style(window: HWND, ex: bool) -> u32 {
     // SAFETY: handle query only.
@@ -1105,6 +1126,33 @@ impl Window {
         }
         false
     }
+    /// Goes to the topmost window of a program, its windows told from those
+    /// that come up later.
+    fn take(&mut self, file: &str) -> Acted {
+        // SAFETY: a handle of this process that needs no closing.
+        let own = elevated(unsafe { GetCurrentProcess() }) == Some(true);
+        let Some(found) = locate(file) else {
+            return Acted::Missing;
+        };
+        if !drivable(own, found.elevated) {
+            return Acted::Failed("elevated");
+        }
+        self.file = file.into();
+        self.adopt(&found);
+        self.known = family(self.window, self.process)
+            .into_iter()
+            .map(|(window, _)| window.0 as isize)
+            .collect();
+        self.armed = true;
+        Acted::Done
+    }
+    /// The first question makes a browser build its tree.
+    fn wake(&mut self) {
+        if let (true, Some(lens)) = (self.browser, &self.lens) {
+            lens.documents(self.window);
+            self.pause(BUILD);
+        }
+    }
     fn adopt(&mut self, found: &Found) {
         (self.window, self.process) = (found.window, found.process);
         self.browser = class(found.window).starts_with("Chrome_WidgetWin_");
@@ -1370,20 +1418,11 @@ impl Window {
 }
 impl Driver for Window {
     fn open(&mut self) -> Acted {
-        // SAFETY: a handle of this process that needs no closing.
-        let own = elevated(unsafe { GetCurrentProcess() }) == Some(true);
-        let Some(found) = locate(&self.file) else {
-            return Acted::Missing;
-        };
-        if !drivable(own, found.elevated) {
-            return Acted::Failed("elevated");
+        let file = self.file.clone();
+        match self.take(&file) {
+            Acted::Done => {}
+            acted => return acted,
         }
-        self.adopt(&found);
-        let family = family(self.window, self.process);
-        self.known = family
-            .into_iter()
-            .map(|(window, _)| window.0 as isize)
-            .collect();
         if !self.com {
             // SAFETY: balanced by CoUninitialize in drop(), on this thread,
             // after the lens that owns every COM interface is gone.
@@ -1392,16 +1431,25 @@ impl Driver for Window {
         if self.lens.is_none() {
             self.lens = Lens::open();
         }
-        let Some(lens) = &self.lens else {
+        if self.lens.is_none() {
             return Acted::Failed("uia");
-        };
-        if self.browser {
-            // The first question makes the browser build its tree.
-            lens.documents(self.window);
-            self.pause(BUILD);
         }
-        self.armed = true;
+        self.wake();
         Acted::Done
+    }
+    /// A recording of the whole PC goes on in another program, whose window
+    /// the user keeps open and which comes before the others. The places a
+    /// sign-in was tried at stay known.
+    fn switch(&mut self, program: &Program) -> Acted {
+        let acted = self.take(&program.file);
+        if acted == Acted::Done {
+            raise(self.window);
+            let until = Instant::now() + SETTLE;
+            let away = || iconic(self.window) || (self.browser && !drawing(self.window));
+            while away() && Instant::now() < until && self.pause(WAIT) {}
+            self.wake();
+        }
+        acted
     }
     fn step(&mut self, act: &Act<'_>) -> Acted {
         let start = Instant::now();
@@ -1551,11 +1599,82 @@ mod tests {
     };
     use windows::Win32::{
         Foundation::WPARAM,
-        UI::WindowsAndMessaging::{GetForegroundWindow, PostMessageW, WM_CLOSE},
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, PeekMessageW,
+            PostMessageW, MSG, PM_REMOVE, SW_SHOWMINNOACTIVE, WM_CLOSE, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE,
+        },
     };
 
     fn halt() -> Halt {
         Halt(Arc::new(|| false))
+    }
+    /// Two windows of a thread of their own, off the screen, without a
+    /// taskbar button and never drawn, until the sender is gone.
+    fn unseen() -> (mpsc::Sender<()>, [HWND; 2], thread::JoinHandle<()>) {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (told, made) = mpsc::channel::<[isize; 2]>();
+        let owner = thread::spawn(move || {
+            let make = || {
+                let ex = WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                let style = WS_POPUP | WS_VISIBLE;
+                let (class, name) = (windows::core::w!("STATIC"), windows::core::w!(""));
+                // SAFETY: a system class, and no parameter that is kept.
+                let window = unsafe {
+                    CreateWindowExW(
+                        ex, class, name, style, -20000, -20000, 40, 40, None, None, None, None,
+                    )
+                };
+                window.unwrap()
+            };
+            let windows = [make(), make()];
+            told.send(windows.map(|window| window.0 as isize)).unwrap();
+            while stopped.try_recv() == Err(mpsc::TryRecvError::Empty) {
+                let mut message = MSG::default();
+                // SAFETY: messages of this thread's own windows.
+                while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    unsafe { DispatchMessageW(&message) };
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            for window in windows {
+                // SAFETY: made by this thread.
+                let _ = unsafe { DestroyWindow(window) };
+            }
+        });
+        let windows = made
+            .recv()
+            .unwrap()
+            .map(|window| HWND(window as *mut c_void));
+        (stop, windows, owner)
+    }
+    #[test]
+    fn a_window_comes_before_the_others_and_back_from_the_taskbar_without_the_focus() {
+        let (stop, [one, two], owner) = unseen();
+        // The window's own thread answers, in the order it was asked.
+        let soon = |holds: &dyn Fn() -> bool| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !holds() {
+                assert!(Instant::now() < until);
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let place = |window: HWND| tops().iter().position(|top| *top == window);
+        let topmost = |window: HWND| style(window, true) & WS_EX_TOPMOST.0 != 0;
+        for (next, other) in [(one, two), (two, one), (one, two)] {
+            raise(next);
+            soon(&|| place(next) < place(other) && !topmost(next));
+        }
+        // SAFETY: a request to a window of this process.
+        let _ = unsafe { ShowWindowAsync(two, SW_SHOWMINNOACTIVE) };
+        soon(&|| iconic(two));
+        raise(two);
+        soon(&|| !iconic(two) && place(two) < place(one) && !topmost(two));
+        // SAFETY: no arguments.
+        let front = unsafe { GetForegroundWindow() };
+        assert!(front != one && front != two);
+        drop(stop);
+        owner.join().unwrap();
     }
     fn act<'a>(role: &'a str, name: &'a str, id: Option<&'a str>, find: u64) -> Act<'a> {
         Act {

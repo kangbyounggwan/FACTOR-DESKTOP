@@ -71,6 +71,8 @@ const {
   loginFor,
   loginsText,
   choiceNames,
+  programsOf,
+  targetOf,
   questionText,
   lineText,
   reasonText,
@@ -93,6 +95,7 @@ const {
   dockOf,
   useSessions,
   sessionList,
+  sessionsMost,
   sessionRead,
   sessionState,
   sessionStates,
@@ -1064,6 +1067,70 @@ function native(what, ...names) {
 }
 const sameWords = (what, theirs, ours) =>
   assert.deepEqual([...theirs].sort(), [...ours].sort(), what);
+test("PC 전체 기록의 자동화는 쓰는 프로그램을 모두 보이고 없는 창을 이름으로 묻는다", () => {
+  const excel = { file: "EXCEL.EXE", name: "Microsoft Excel" };
+  const step = (name, program) => ({
+    action: name,
+    reason: "",
+    from: "click",
+    at: null,
+    event: { role: "button", name, ...(program && { program }) },
+  });
+  const skill = {
+    ...erp,
+    steps: [
+      step("조회", erp.target.program),
+      step("발주", excel),
+      step("검색", { file: "erp.EXE", name: "ERP" }),
+      step("목록"),
+    ],
+  };
+  assert.deepEqual(programsOf(skill), [erp.target.program, excel]);
+  assert.deepEqual(programsOf({ ...erp, steps: [step("조회")] }), [
+    erp.target.program,
+  ]);
+  // A step the reviewer left out takes its program along, the first one too.
+  const left = { ...skill, steps: skill.steps.slice(1) };
+  assert.deepEqual(
+    programsOf(left).map((p) => p.file),
+    ["EXCEL.EXE", "erp.EXE"],
+  );
+  assert.deepEqual(targetOf(left, form(left)), {
+    kind: "program",
+    program: excel,
+  });
+  // What kept to the pages of one browser runs like a recording of it.
+  const chrome = { file: "chrome.exe", name: "Google Chrome" };
+  const address = "https://mes.example.com/ship";
+  const page = step("조회", chrome);
+  const pages = {
+    ...erp,
+    target: { kind: "program", program: excel },
+    steps: [{ ...page, event: { ...page.event, address } }],
+  };
+  assert.deepEqual(programsOf(pages), [chrome]);
+  assert.equal(formOf(pages, noon).where, "browser");
+  assert.deepEqual(targetOf(pages, form(pages)), { kind: "browser", address });
+  assert.deepEqual(targetOf(pages, form(pages, { where: "program" })), {
+    kind: "program",
+    program: chrome,
+  });
+  pages.steps.push(step("저장", excel));
+  assert.equal(formOf(pages, noon).where, "program");
+  const run = runOf(daily({ target: erp.target }), erp, false);
+  const question = {
+    kind: "program",
+    name: "Microsoft Excel",
+    role: "",
+    choices: ["retry", "skip", "stop"],
+    step: 1,
+  };
+  assert.equal(
+    questionText(question, run),
+    "‘Microsoft Excel’ 창 찾지 못함 · 프로그램을 연 뒤 다시 찾기",
+  );
+});
+
 test("네이티브가 보내는 단어마다 화면 문구가 있고, 그 반대도 같다", () => {
   const run = runOf(daily(), lms, false);
   const program = runOf(daily({ target: erp.target }), erp, false);
@@ -1099,10 +1166,13 @@ test("네이티브가 보내는 단어마다 화면 문구가 있고, 그 반대
     "timeout",
     "gone",
     "opened",
+    "switched",
     "signed-in",
     "dialog",
     "download",
     "unread",
+    "filled",
+    "searched",
   ];
   for (const code of codes) {
     assert.match(details[code][0], /[가-힣]/u, code);
@@ -2144,7 +2214,7 @@ test("질문 · 기록 · 사유는 정해진 문구로 보인다", () => {
     "페이지 확인 창 · 변경 내용을 저장할까요?",
   );
   assert.equal(
-    questionText(q("program", { name: "erp.exe" }), program),
+    questionText(q("program", { step: null, name: "erp.exe" }), program),
     "‘ERP’ 창 찾지 못함 · 프로그램을 연 뒤 다시 찾기",
   );
   for (const where of [run, program])
@@ -2614,7 +2684,9 @@ test("실행 기록 목록과 기록은 계약한 모양만 받는다", () => {
   );
   assert.equal(
     sessionList({
-      sessions: Array.from({ length: 21 }, (_, i) => headOf({ id: "r-" + i })),
+      sessions: Array.from({ length: sessionsMost + 1 }, (_, i) =>
+        headOf({ id: "r-" + i }),
+      ),
     }),
     undefined,
   );

@@ -22,6 +22,9 @@
 //! FACTOR's chat box can be answered by the user's own Claude Code; see
 //! chat.rs. With the user's consent and the company's signed policy, that
 //! answer may read company data through FACTOR; see data.rs.
+//!
+//! The card of 메티스라이브 asks for an opinion through `Adviser`, each time
+//! the user presses its row and at no other time.
 mod chat;
 #[cfg(test)]
 mod chat_tests;
@@ -351,6 +354,135 @@ impl AgentLink {
                 pipe.stop();
             }
             board.chat.clear();
+        }
+    }
+}
+/// The user's own Claude Code, asked for an opinion by a press on the card
+/// of 메티스라이브 and by nothing else. It stands for the FACTOR login that
+/// connected it.
+pub(crate) struct Adviser {
+    shared: Arc<Shared>,
+    place: Place,
+    model: Option<launch::Model>,
+    find: chat::Find,
+    still: Box<dyn Fn() -> bool + Send + Sync>,
+}
+/// An opinion being asked for. Letting go of it ends its program.
+pub(crate) struct Asked(Arc<chat::Stop>);
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.0.ask();
+    }
+}
+impl Adviser {
+    /// Empty model is for connection checks. An unknown model never falls
+    /// through to the coding agent's default.
+    pub(crate) fn of(window: &Webview, generation: u64, model: &str) -> Option<Self> {
+        let p = profile(window).ok()?;
+        let account = window
+            .state::<Accounts>()
+            .schedule_scope(Some(generation))
+            .ok()?;
+        if !Tool::Claude.allowed(p.agent_link) {
+            return None;
+        }
+        let place = Place::new(window, &p.identifier, &account).ok()?;
+        let app = window.app_handle().clone();
+        Some(Self {
+            shared: window.state::<AgentLink>().0.clone(),
+            place,
+            model: if model.is_empty() {
+                None
+            } else {
+                Some(serde_json::from_value(Value::String(model.into())).ok()?)
+            },
+            find: chat::verified,
+            still: Box::new(move || {
+                app.try_state::<Accounts>()
+                    .is_some_and(|accounts| accounts.generation() == Ok(generation))
+            }),
+        })
+    }
+    /// Refresh through the existing signed vendor status check. An old
+    /// acknowledgement alone does not establish a current provider login.
+    pub(crate) fn refresh(&self) {
+        if !(self.still)() || !acknowledged(&self.place) {
+            return;
+        }
+        let Ok(epoch) = self.shared.board.lock().map(|b| b.epoch) else {
+            return;
+        };
+        let found = detect_all(&[Tool::Claude], &self.place.own, &self.place.sessions).pop();
+        if !(self.still)() {
+            return;
+        }
+        if let Ok(mut board) = self.shared.board.lock() {
+            if board.epoch == epoch {
+                let slot = &mut board.slots[Tool::Claude.index()];
+                slot.seen = found.map(|(_, info)| (info, Instant::now()));
+                slot.stale = false;
+            }
+        }
+    }
+    pub(crate) fn connected(&self) -> bool {
+        (self.still)()
+            && acknowledged(&self.place)
+            && self.shared.board.lock().is_ok_and(|board| {
+                let slot = &board.slots[Tool::Claude.index()];
+                !slot.stale
+                    && !slot.signing_in
+                    && slot
+                        .seen
+                        .as_ref()
+                        .is_some_and(|(info, _)| info.state == State::Ready)
+            })
+    }
+    /// Static instructions and untrusted JSON are sent on stdin only. Safe
+    /// mode skips local custom instructions and plugins.
+    pub(crate) fn selection(text: &str) -> Zeroizing<String> {
+        Zeroizing::new(format!(
+            "{}\n{}",
+            chat::OPINION_INSTRUCTIONS,
+            json!({"selection":text})
+        ))
+    }
+    /// Asks once, on a thread of its own. `done` gets the answer, or the
+    /// reply code of how it failed.
+    pub(crate) fn ask(
+        self: &Arc<Self>,
+        question: Zeroizing<String>,
+        done: impl FnOnce(Result<String, String>) + Send + 'static,
+    ) -> Asked {
+        let stop = Arc::new(chat::Stop::default());
+        let (me, held) = (self.clone(), stop.clone());
+        std::thread::spawn(move || done(me.answer(&question, &held)));
+        Asked(stop)
+    }
+    fn answer(&self, question: &str, stop: &chat::Stop) -> Result<String, String> {
+        if !(self.still)() {
+            return Err(EXPIRED.into());
+        }
+        // It may have been disconnected since the card came up.
+        if !self.connected() {
+            return Err(ACK.into());
+        }
+        let answer = chat::once(
+            &self.place,
+            question,
+            self.model,
+            stop,
+            self.find,
+            chat::OPINION_WAIT,
+        );
+        if answer.as_ref().is_err_and(|e| e == chat::SIGNED_OUT) {
+            if let Ok(mut board) = self.shared.board.lock() {
+                board.slots[Tool::Claude.index()].stale = true;
+            }
+        }
+        if (self.still)() {
+            answer
+        } else {
+            Err(EXPIRED.into())
         }
     }
 }
@@ -1265,6 +1397,28 @@ pub async fn agent_chat(
     if !acknowledged(&place) {
         return Err(ACK.into());
     }
+    // A run's result goes along, once the user allowed it for this
+    // conversation in a Windows prompt. Without that, the question goes on
+    // its own and the answer says so.
+    let mut unshared = false;
+    let input = match input.run() {
+        Some((run, offset)) => {
+            let (run, conversation) = (run.to_owned(), input.conversation().to_owned());
+            let context = crate::skill_run::share(
+                &window,
+                generation,
+                &conversation,
+                &run,
+                offset,
+                crate::skill_run::RunRecipient::Claude,
+                chat::CONTEXT,
+            )
+            .await?;
+            unshared = context.is_none();
+            input.with(context)
+        }
+        None => input,
+    };
     let shared = window.state::<AgentLink>().0.clone();
     // Company data: this login's company connection, when its signed policy
     // opens reads to Claude. Each read's start and end reach the renderer as
@@ -1318,7 +1472,7 @@ pub async fn agent_chat(
         .map_err(|_| EXPIRED)?;
     let calls = calls.lock().map(|c| c.clone()).unwrap_or_default();
     let unread = unread.load(std::sync::atomic::Ordering::SeqCst);
-    Ok(json!({ "text": text, "calls": calls, "unread": unread }))
+    Ok(json!({ "text": text, "calls": calls, "unread": unread, "unshared": unshared }))
 }
 /// Stops the chat answer of a turn: its program ends with all it started.
 #[tauri::command]

@@ -10,12 +10,13 @@
 //! sign-in values of `logins` are blacked out of it. The FACTOR browser
 //! shows in a pane of the workspace when the renderer docks it there, and
 //! every run is kept as a session in the journal of its login.
+mod bar;
 mod browser;
 mod cdp;
 mod journal;
 mod uia;
 
-use crate::{click_watch, factor_auth::Accounts, logins, mcp, policy, Viewport};
+use crate::{click_watch, factor_auth::Accounts, logins, mcp, policy, today, Viewport};
 pub(crate) use browser::follow;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,6 +37,15 @@ const FORMAT: &str = "RUN_FORMAT";
 const STEPS: usize = 50;
 const LOG: usize = 120;
 const PAGES: usize = 8;
+/// What a result keeps of a page: its tables, the rows of one and the
+/// columns of a row, the fields of its search bar and the names of a list.
+pub(crate) const TABLES: usize = 6;
+pub(crate) const ROWS: usize = 300;
+pub(crate) const COLUMNS: usize = 24;
+pub(crate) const FIELDS: usize = 12;
+pub(crate) const OPTIONS: usize = 120;
+/// The search conditions one run may bring.
+const CONDITIONS: usize = 6;
 /// How long a driver looks for the control of a step, and how long when the
 /// target shows another screen than at the step before.
 const FIND: Duration = Duration::from_secs(5);
@@ -64,7 +74,7 @@ const ASKS: [&str; 11] = [
 const STATUSES: [&str; 7] = [
     "done", "skipped", "note", "asked", "failed", "info", "unsure",
 ];
-const DETAILS: [&str; 13] = [
+const DETAILS: [&str; 17] = [
     "timeout",
     "gone",
     "window",
@@ -74,10 +84,14 @@ const DETAILS: [&str; 13] = [
     "alerts",
     "internal",
     "opened",
+    "switched",
     "signed-in",
     "dialog",
     "download",
     "unread",
+    "filled",
+    "searched",
+    "unmet",
 ];
 /// The last is never a run's own: the journal tells so of a run whose
 /// process went away before it ended.
@@ -196,6 +210,10 @@ const AFFIRMATIVE: [&str; 13] = [
 ];
 /// Those that say no to it or close it, compared the same way.
 const DISMISSING: [&str; 7] = ["취소", "아니오", "아니요", "닫기", "cancel", "no", "close"];
+/// The last word of a button or link that runs a search bar, compared as
+/// `plain` text. Right before it is pressed the run's conditions go into
+/// the bar.
+const SEEKS: [&str; 5] = ["검색", "조회", "찾기", "search", "find"];
 /// The watcher's roles. A press on one of the first six is carried out.
 const ROLES: [&str; 14] = [
     "button", "link", "menu", "tab", "check", "radio", "combo", "edit", "tree", "header",
@@ -270,6 +288,10 @@ struct Event {
     id: Option<String>,
     #[serde(default)]
     address: Option<String>,
+    /// Where a recording of the whole PC pressed it. A program run goes to
+    /// that program's window first.
+    #[serde(default)]
+    program: Option<Program>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -277,6 +299,48 @@ struct Step {
     label: String,
     #[serde(default)]
     event: Option<Event>,
+}
+/// What a run looks for, beside its recorded steps: the days, which go into
+/// every date field of a search bar, or the value of one field by its name.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Condition {
+    Days { from: String, to: String },
+    Field { name: String, value: String },
+}
+impl Condition {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Days { from, to } => today::date_ok(from) && today::date_ok(to) && from <= to,
+            Self::Field { name, value } => label(name, 40) && label(value, 80),
+        }
+    }
+    /// Two of one name would each undo the other.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Days { .. }, Self::Days { .. }) => true,
+            (Self::Field { name: a, .. }, Self::Field { name: b, .. }) => plain(a) == plain(b),
+            _ => false,
+        }
+    }
+    /// The condition as a record keeps it, the sign-in values blacked out.
+    fn kept(&self, guard: &logins::Guard) -> Self {
+        match self {
+            Self::Days { .. } => self.clone(),
+            Self::Field { name, value } => Self::Field {
+                name: guard.fit(name, 40),
+                value: guard.fit(value, 80),
+            },
+        }
+    }
+}
+fn conditions_ok(all: &[Condition]) -> bool {
+    all.len() <= CONDITIONS
+        && all.iter().all(Condition::valid)
+        && all
+            .iter()
+            .enumerate()
+            .all(|(at, one)| !all[..at].iter().any(|other| one.same(other)))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -289,8 +353,28 @@ pub struct Run {
     sign_in: bool,
     target: Target,
     steps: Vec<Step>,
+    #[serde(default)]
+    conditions: Vec<Condition>,
 }
 
+/// The programs a run works in, its target first, each once, as the allow
+/// window names them.
+fn programs(run: &Run) -> String {
+    let steps = run
+        .steps
+        .iter()
+        .filter_map(|s| s.event.as_ref()?.program.as_ref());
+    let mut seen: Vec<String> = vec![];
+    let mut names: Vec<&str> = vec![];
+    for program in run.target.program.iter().chain(steps) {
+        let file = program.file.to_lowercase();
+        if !seen.contains(&file) {
+            seen.push(file);
+            names.push(&program.name);
+        }
+    }
+    names.join(" · ")
+}
 fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
@@ -344,14 +428,15 @@ impl Run {
         let target = &self.target;
         // The press rule reads a name as it shows: nothing in it may be
         // unseen.
+        let program = |p: &Program| logins::file_name(&p.file) && label(&p.name, 60);
         let event = |e: &Event| {
             ROLES.contains(&e.role.as_str())
                 && units(&e.name) <= 40
                 && !e.name.chars().any(|c| c.is_control() || unseen(c))
                 && e.id.as_deref().is_none_or(control_id)
                 && e.address.as_deref().is_none_or(address)
+                && e.program.as_ref().is_none_or(program)
         };
-        let program = |p: &Program| logins::file_name(&p.file) && label(&p.name, 60);
         run_id(&self.id)
             && run_id(&self.skill_id)
             && label(&self.name, 60)
@@ -361,6 +446,7 @@ impl Run {
                 Kind::Browser => target.address.is_some(),
                 Kind::Program => target.program.is_some(),
             }
+            && conditions_ok(&self.conditions)
             && (1..=STEPS).contains(&self.steps.len())
             && self
                 .steps
@@ -513,6 +599,11 @@ fn lookup(name: &str) -> bool {
             .is_some_and(|head| !has(head, &ALWAYS))
     };
     !has(&before, &ALWAYS) || ALWAYS.iter().any(right_before)
+}
+/// Whether a control runs a search bar, by its role and its name.
+fn seeks(role: &str, name: &str) -> bool {
+    let name = plain(name);
+    matches!(role, "button" | "link") && SEEKS.iter().any(|word| name.ends_with(word))
 }
 /// A caption of a dialog's button as it is compared: plain, and without the
 /// key letter or hint it may end in, as the (Y) of 예(Y), the (&N) of
@@ -782,6 +873,20 @@ pub(crate) struct Table {
     /// Rows the driver left out.
     pub(crate) more: u32,
 }
+/// A field of a page's search bar, under the name a condition gives it:
+/// `days` for a date field or lists of years, months and days, `list` or
+/// `text`. What a text field holds is never read.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Field {
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) value: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) options: Vec<String>,
+}
+const KINDS: [&str; 3] = ["days", "list", "text"];
 /// What a target shows. The light form carries title and address alone.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -789,6 +894,8 @@ pub(crate) struct Page {
     pub(crate) title: String,
     pub(crate) address: String,
     pub(crate) headings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fields: Vec<Field>,
     pub(crate) tables: Vec<Table>,
     pub(crate) text: String,
     /// Read while the page was still changing: no two reads in a row agreed.
@@ -813,6 +920,9 @@ struct Outcome {
     sent: u32,
     /// Steps whose press was sent with what it did unknown.
     unsure: Vec<usize>,
+    /// For each condition of the run, whether a search bar took it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    met: Vec<bool>,
 }
 /// The page the pane shows, for its header.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -935,7 +1045,24 @@ impl Halt {
 pub(crate) trait Driver {
     /// Browser: a hidden window at the start address. Program: its window.
     fn open(&mut self) -> Acted;
+    /// Goes on in the window of another program. Only the PC driver has
+    /// one; it answers like `open`.
+    fn switch(&mut self, _program: &Program) -> Acted {
+        Acted::Failed("internal")
+    }
     fn step(&mut self, act: &Act<'_>) -> Acted;
+    /// Puts the conditions into the search bar that the control of `act`
+    /// runs, and tells for each whether the bar took it. Nothing is pressed
+    /// and nothing outside that bar is written to. A target without search
+    /// bars takes none.
+    fn conditions(&mut self, _act: &Act<'_>, conditions: &[Condition]) -> Vec<bool> {
+        vec![false; conditions.len()]
+    }
+    /// The role and name of the one control that runs the page's search
+    /// bar, when the page has one.
+    fn seek(&mut self) -> Option<(&'static str, String)> {
+        None
+    }
     /// The next thing that came up by itself, until there is none.
     fn notice(&mut self) -> Option<Notice>;
     /// Fills the sign-in form from the entry of this place and submits it,
@@ -963,6 +1090,8 @@ trait Host: Send + Sync + 'static {
     fn live(&self, generation: u64) -> bool;
     fn guard(&self) -> logins::Guard;
     fn allow(&self, run: &Run, halted: &(dyn Fn() -> bool + Sync)) -> mcp::Allow;
+    /// Tells a user who is in another window that a question waits.
+    fn call(&self);
     fn driver(&self, target: &Target, halt: Halt) -> Box<dyn Driver>;
     /// Opens the browser at the address in the pane. False when the area
     /// does not fit the workspace.
@@ -1002,15 +1131,19 @@ impl Host for App {
     }
     fn allow(&self, run: &Run, halted: &(dyn Fn() -> bool + Sync)) -> mcp::Allow {
         let parent = self.0.get_window("workspace").and_then(|w| w.hwnd().ok());
-        let program = run.target.program.as_ref().map_or("", |p| p.name.as_str());
         mcp::Confirmation::allow_run(
             parent.map_or(0, |hwnd| hwnd.0 as isize),
             &run.name,
-            program,
+            &programs(run),
             run.steps.len(),
             run.scheduled,
             halted,
         )
+    }
+    fn call(&self) {
+        if let Some(frame) = self.0.get_window("workspace") {
+            let _ = crate::today::attention(&frame);
+        }
     }
     fn driver(&self, target: &Target, halt: Halt) -> Box<dyn Driver> {
         match (target.kind, &target.program) {
@@ -1064,6 +1197,8 @@ struct Board {
     started: u64,
     pages: Vec<Shot>,
     unsure: Vec<usize>,
+    /// For each condition of the run, whether a search bar took it.
+    met: Vec<bool>,
     result: Option<Outcome>,
     /// Lines logged so far, and of what kind.
     lines: u64,
@@ -1074,8 +1209,9 @@ struct Board {
     shots: u64,
 }
 impl Board {
-    fn new(state: State, polled: Instant) -> Self {
+    fn new(state: State, polled: Instant, conditions: usize) -> Self {
         Self {
+            met: vec![false; conditions],
             state,
             index: 0,
             log: VecDeque::new(),
@@ -1187,6 +1323,7 @@ impl Shared {
                 pages: std::mem::take(&mut board.pages),
                 sent,
                 unsure: std::mem::take(&mut board.unsure),
+                met: board.met.clone(),
             });
         });
     }
@@ -1217,14 +1354,24 @@ fn place(address: &str) -> String {
 /// out before anything is cut, and its address as `place` tells it.
 fn fit(guard: &logins::Guard, page: Page) -> Page {
     let cells = |row: Vec<String>| -> Vec<String> {
-        row.iter().take(12).map(|c| guard.fit(c, 80)).collect()
+        let kept = row.iter().take(COLUMNS);
+        kept.map(|c| guard.fit(c, 80)).collect()
+    };
+    let field = |field: Field| Field {
+        name: guard.fit(&field.name, 40),
+        value: guard.fit(&field.value, 80),
+        options: {
+            let kept = field.options.iter().take(OPTIONS);
+            kept.map(|o| guard.fit(o, 40)).collect()
+        },
+        kind: field.kind,
     };
     let table = |table: Table| {
-        let left = table.rows.len().saturating_sub(100) as u32;
+        let left = table.rows.len().saturating_sub(ROWS) as u32;
         Table {
             caption: guard.fit(&table.caption, 120),
             head: cells(table.head),
-            rows: table.rows.into_iter().take(100).map(cells).collect(),
+            rows: table.rows.into_iter().take(ROWS).map(cells).collect(),
             more: table.more.saturating_add(left),
         }
     };
@@ -1237,7 +1384,14 @@ fn fit(guard: &logins::Guard, page: Page) -> Page {
             .take(20)
             .map(|h| guard.fit(h, 120))
             .collect(),
-        tables: page.tables.into_iter().take(4).map(table).collect(),
+        fields: page
+            .fields
+            .into_iter()
+            .filter(|f| KINDS.contains(&f.kind.as_str()) && !f.name.trim().is_empty())
+            .take(FIELDS)
+            .map(field)
+            .collect(),
+        tables: page.tables.into_iter().take(TABLES).map(table).collect(),
         text: guard.fit(&page.text, 4000),
         changing: page.changing,
         busy: page.busy,
@@ -1266,6 +1420,11 @@ struct Job {
     seen: Option<(String, String)>,
     /// Alerts and downloads let pass within the step, over all its tries.
     passed: usize,
+    /// What the search bars on the way are filled with.
+    conditions: Vec<Condition>,
+    /// The page may be another one, or show other rows, than the conditions
+    /// were last searched by.
+    fresh: bool,
 }
 impl Job {
     fn check(&self) -> Go {
@@ -1309,6 +1468,7 @@ impl Job {
             choices: choices.to_vec(),
             tried: about.tried,
         };
+        host.call();
         let until = host.now() + ANSWER;
         let mut board = self.shared.board();
         board.line(step, "asked", kind);
@@ -1467,6 +1627,51 @@ impl Job {
             }
         }
     }
+    /// Puts the run's conditions into the search bar `act` runs. True when
+    /// the bar took one of them.
+    fn fill(&self, driver: &mut dyn Driver, step: usize, act: &Act<'_>) -> bool {
+        let took = driver.conditions(act, &self.conditions);
+        let any = took.contains(&true);
+        if any {
+            self.shared.change(|board| {
+                for (met, took) in board.met.iter_mut().zip(took) {
+                    *met |= took;
+                }
+                board.line(Some(step), "info", "filled");
+            });
+        }
+        any
+    }
+    /// Searches the page by the conditions before it is read, where the
+    /// recording only opened it: no step of it pressed the search. Only the
+    /// one control that runs the page's own search bar is pressed, and only
+    /// once that bar took a condition.
+    fn narrow(&mut self, driver: &mut dyn Driver, step: usize) -> Go {
+        if self.conditions.is_empty() || !std::mem::take(&mut self.fresh) {
+            return Ok(());
+        }
+        let Some((role, name)) = driver.seek() else {
+            return Ok(());
+        };
+        let act = Act {
+            role,
+            name: &name,
+            id: None,
+            address: None,
+            dismiss: false,
+            find: FIND,
+            limit: STEP,
+        };
+        let pressed = matches!(classify(role, &name), Plan::Press(_))
+            && self.fill(driver, step, &act)
+            && driver.step(&act) == Acted::Done;
+        self.check()?;
+        if pressed {
+            self.log(Some(step), "info", "searched");
+            self.hurdles(driver, Some(step))?;
+        }
+        Ok(())
+    }
     /// Carries out one press. Whenever it cannot, the user decides. A press
     /// that may have gone through is never made again: the user looks.
     fn press(
@@ -1481,7 +1686,7 @@ impl Job {
         loop {
             self.check()?;
             let find = if self.moved(driver) { FIND_MOVED } else { FIND };
-            let acted = driver.step(&Act {
+            let act = Act {
                 role: &event.role,
                 name,
                 id: event.id.as_deref(),
@@ -1489,7 +1694,13 @@ impl Job {
                 dismiss,
                 find,
                 limit: STEP,
-            });
+            };
+            let filled = !self.conditions.is_empty()
+                && seeks(&event.role, name)
+                && self.fill(driver, index, &act);
+            self.check()?;
+            let acted = driver.step(&act);
+            self.fresh = !filled;
             if acted == Acted::Unsure {
                 // Kept before anything else: the result tells of it also
                 // when the run is over by now.
@@ -1548,6 +1759,46 @@ impl Job {
             }
         }
     }
+    /// Goes to the window of the program a step was recorded in. Without
+    /// one, the user opens it and the run looks again, or the step is left
+    /// out: then false. `told`: the log says so, which it need not for the
+    /// program the run was just opened in.
+    fn enter(
+        &mut self,
+        driver: &mut dyn Driver,
+        index: usize,
+        program: &Program,
+        told: bool,
+    ) -> Go<bool> {
+        let step = Some(index);
+        loop {
+            self.check()?;
+            match driver.switch(program) {
+                Acted::Done => {
+                    if told {
+                        self.log(step, "info", "switched");
+                    }
+                    self.hurdles(driver, step)?;
+                    return Ok(true);
+                }
+                Acted::Missing => {
+                    let about = About {
+                        name: &program.name,
+                        ..Default::default()
+                    };
+                    let choices = [Choice::Retry, Choice::Skip, Choice::Stop];
+                    if self.ask("program", step, &choices, about)? == Choice::Skip {
+                        self.log(step, "skipped", "");
+                        return Ok(false);
+                    }
+                }
+                acted @ (Acted::Gone | Acted::Failed(_)) => {
+                    return self.fine(step, acted).map(|()| false)
+                }
+                _ => return self.fine(step, Acted::Failed("internal")).map(|()| false),
+            }
+        }
+    }
     fn play(&mut self, run: &Run, slot: &mut Option<Box<dyn Driver>>) -> Go {
         let host = self.shared.host.clone();
         let program = run.target.program.as_ref().map_or("", |p| p.name.as_str());
@@ -1582,15 +1833,31 @@ impl Job {
         }
         self.log(None, "info", "opened");
         self.hurdles(driver, None)?;
+        let first = run.target.program.as_ref().map(|p| p.file.to_lowercase());
+        let mut place: Option<String> = None;
         for (index, step) in run.steps.iter().enumerate() {
             self.check()?;
             self.shared.change(|board| board.index = index);
             self.passed = 0;
             let Some(event) = &step.event else {
                 self.log(Some(index), "note", "");
+                self.narrow(driver, index)?;
                 self.capture(driver, index);
                 continue;
             };
+            // A recording of the whole PC moves between programs: each step
+            // is carried out where it was recorded, the first one too, whose
+            // window may be behind the one the run was started from.
+            if let (Kind::Program, Some(program)) = (run.target.kind, &event.program) {
+                let file = Some(program.file.to_lowercase());
+                if place != file {
+                    let told = place.is_some() || first != file;
+                    if !self.enter(driver, index, program, told)? {
+                        continue;
+                    }
+                    place = file;
+                }
+            }
             match classify(&event.role, &event.name) {
                 Plan::Press(name) => self.press(driver, index, event, &name, false)?,
                 Plan::Dismiss(name) => self.press(driver, index, event, &name, true)?,
@@ -1609,7 +1876,11 @@ impl Job {
         let last = run.steps.len() - 1;
         self.shared.change(|board| board.index = last + 1);
         if run.steps[last].event.is_some() {
+            self.narrow(driver, last)?;
             self.capture(driver, last);
+        }
+        if self.shared.board().met.contains(&false) {
+            self.log(None, "info", "unmet");
         }
         Ok(())
     }
@@ -1651,7 +1922,7 @@ impl Active {
         let shared = Arc::new(Shared {
             host: host.clone(),
             generation,
-            board: Mutex::new(Board::new(state, host.now())),
+            board: Mutex::new(Board::new(state, host.now(), run.conditions.len())),
             changed: Condvar::new(),
         });
         let guard = host.guard();
@@ -1678,6 +1949,8 @@ impl Active {
             guard,
             seen: None,
             passed: 0,
+            conditions: run.conditions.clone(),
+            fresh: true,
             shared,
         };
         let _ = thread::Builder::new()
@@ -1828,6 +2101,7 @@ fn parse(request: serde_json::Value) -> Result<Request, String> {
 /// Closes the FACTOR browser when the login it belongs to is over: logout
 /// or the end of the session.
 pub(crate) fn close_browser(app: &AppHandle) {
+    shared_with().clear();
     browser::end(app)
 }
 #[tauri::command(async)]
@@ -1845,6 +2119,107 @@ pub fn skill_run(
     let mut desk = ACTIVE.lock().map_err(|_| "실행 상태 오류")?;
     serve(&mut desk, &host, generation, request)
 }
+/// A run of the login in use as an AI reads it, for a question the user
+/// sends about it: its name and start for the prompt that asks to send it,
+/// and the text. `offset`: minutes east of UTC of the PC's clock.
+pub(crate) struct Brief {
+    pub(crate) name: String,
+    pub(crate) when: String,
+    pub(crate) pages: usize,
+    pub(crate) tables: usize,
+    pub(crate) text: String,
+}
+pub(crate) fn brief(
+    app: &AppHandle,
+    generation: u64,
+    id: &str,
+    offset: i32,
+    most: usize,
+) -> Result<Brief, String> {
+    let accounts = app.state::<Accounts>();
+    let account = accounts.schedule_scope(Some(generation))?;
+    let root = root(app).ok_or(journal::STORAGE)?;
+    let file = journal::File::new(&root, &app.config().identifier, &account);
+    let told = file.brief(id, offset.clamp(-14 * 60, 14 * 60), most)?;
+    Ok(Brief {
+        name: told.name,
+        when: told.when,
+        pages: told.pages,
+        tables: told.tables,
+        text: told.text,
+    })
+}
+/// A provider's display name can be duplicated or edited. Scope a grant
+/// to the saved provider and its exact endpoint, separate from Claude Code.
+pub(crate) enum RunRecipient<'a> {
+    Claude,
+    Api {
+        id: &'a str,
+        name: &'a str,
+        base: &'a str,
+    },
+}
+impl RunRecipient<'_> {
+    fn scope(&self) -> String {
+        match self {
+            Self::Claude => "claude-code".into(),
+            Self::Api { id, base, .. } => format!("api:{id}:{base}"),
+        }
+    }
+    fn label(&self) -> String {
+        match self {
+            Self::Claude => "Claude Code".into(),
+            Self::Api { name, base, .. } => format!("{name} · {base}"),
+        }
+    }
+}
+/// Conversations whose questions may carry a run's result to an AI, by
+/// login, conversation and the AI that reads it. Allowed once in a Windows
+/// prompt, for as long as the app runs and the login lasts.
+static SHARED: LazyLock<Mutex<VecDeque<(u64, String, String)>>> = LazyLock::new(Mutex::default);
+fn shared_with() -> MutexGuard<'static, VecDeque<(u64, String, String)>> {
+    SHARED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+/// The result of run `id` for a question the user sends in conversation
+/// `conversation` to `recipient`, once the user allowed that in a Windows prompt;
+/// none when the user did not. The prompt names the run, what goes and
+/// where; it comes once for a conversation and an AI.
+pub(crate) async fn share(
+    window: &Webview,
+    generation: u64,
+    conversation: &str,
+    id: &str,
+    offset: i32,
+    recipient: RunRecipient<'_>,
+    most: usize,
+) -> Result<Option<String>, String> {
+    let told = brief(window.app_handle(), generation, id, offset, most)?;
+    let key = (generation, conversation.to_owned(), recipient.scope());
+    if !shared_with().contains(&key) {
+        let to = recipient.label();
+        let parent = window.window().hwnd().map_err(|_| journal::STORAGE)?.0 as isize;
+        let heading = format!("실행 결과를 {to}에 전달");
+        let message = format!(
+            "자동화: {}\n실행: {}\n전달: 읽은 화면 {}개 · 표 {}개 · 검색 조건\n전송처: {to}\n제외: 로그인 정보 · 화면 영상\n이 대화에서는 다시 묻지 않음",
+            told.name, told.when, told.pages, told.tables
+        );
+        let allow = tauri::async_runtime::spawn_blocking(move || {
+            mcp::Confirmation::allow_share(parent, &heading, message)
+        })
+        .await
+        .map_err(|_| journal::STORAGE)?;
+        window.state::<Accounts>().schedule_scope(Some(generation))?;
+        if allow != mcp::Allow::Yes {
+            return Ok(None);
+        }
+        let mut shared = shared_with();
+        if shared.len() >= 64 {
+            shared.pop_front();
+        }
+        shared.push_back(key);
+    }
+    Ok(Some(told.text))
+}
 /// The sessions of the login in use: `list`, `read` one, `remove` one.
 #[tauri::command(async)]
 pub fn run_sessions(
@@ -1858,7 +2233,7 @@ pub fn run_sessions(
     let app = window.app_handle();
     let root = root(app).ok_or(journal::STORAGE)?;
     let file = journal::File::new(&root, &app.config().identifier, &account);
-    let reply = journal::serve(&file, request)?;
+    let reply = journal::serve(&file, request, &logins::guard(app))?;
     // The login did not change under the answer.
     accounts.schedule_scope(Some(generation))?;
     Ok(reply)
@@ -1873,6 +2248,22 @@ mod tests {
     const ID: &str = "kim.factory";
     const PASSWORD: &str = "Pw!made-up#7";
     const WAIT: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn result_grants_follow_provider_and_endpoint_not_display_name() {
+        let provider = |id, base| RunRecipient::Api {
+            id,
+            name: "Claude Code",
+            base,
+        };
+        let one = provider("aaaaaaaa", "https://a.example.invalid");
+        let different_id = provider("bbbbbbbb", "https://a.example.invalid");
+        let different_base = provider("aaaaaaaa", "https://b.example.invalid");
+        assert_ne!(one.scope(), RunRecipient::Claude.scope());
+        assert_ne!(one.scope(), different_id.scope());
+        assert_ne!(one.scope(), different_base.scope());
+        assert!(one.label().contains("https://a.example.invalid"));
+    }
 
     /// What the scripted target shows and answers. A test changes it at any
     /// time, as a person at the target would.
@@ -1897,6 +2288,8 @@ mod tests {
         /// The form is no sign-in form by its fields.
         odd: bool,
         downloads: usize,
+        /// What going to another program answers, in order.
+        switch: VecDeque<Acted>,
         /// What comes up after so many presses.
         after: Vec<(usize, Notice)>,
         /// Presses after which the page is another one.
@@ -1921,6 +2314,11 @@ mod tests {
         closing: bool,
         calls: Vec<String>,
         finds: Vec<(Duration, Duration)>,
+        /// What the search bars take of the conditions, in order; nothing
+        /// when the page has no bar.
+        took: Vec<bool>,
+        /// The control of the page's own search bar.
+        bar: Option<(&'static str, String)>,
     }
     impl Stage {
         fn raise(&mut self, notice: Notice) {
@@ -1945,6 +2343,11 @@ mod tests {
             let mut stage = self.stage();
             stage.calls.push("open".into());
             stage.open.pop_front().unwrap_or(Acted::Done)
+        }
+        fn switch(&mut self, program: &Program) -> Acted {
+            let mut stage = self.stage();
+            stage.calls.push(format!("switch {}", program.file));
+            stage.switch.pop_front().unwrap_or(Acted::Done)
         }
         fn step(&mut self, act: &Act<'_>) -> Acted {
             let mut stage = self.stage();
@@ -1984,6 +2387,19 @@ mod tests {
                 stage.dialogs.push_back((false, "알림".into()));
             }
             acted
+        }
+        fn conditions(&mut self, act: &Act<'_>, conditions: &[Condition]) -> Vec<bool> {
+            let mut stage = self.stage();
+            let call = format!("conditions {} {} {}", act.role, act.name, conditions.len());
+            stage.calls.push(call);
+            let mut took = stage.took.clone();
+            took.resize(conditions.len(), false);
+            took
+        }
+        fn seek(&mut self) -> Option<(&'static str, String)> {
+            let mut stage = self.stage();
+            stage.calls.push("seek".into());
+            stage.bar.clone()
         }
         fn notice(&mut self) -> Option<Notice> {
             let mut stage = self.stage();
@@ -2068,6 +2484,8 @@ mod tests {
         /// The journal held so many records when a run asked to be allowed
         /// or opened its target.
         opened: Mutex<Vec<usize>>,
+        /// How often the user was called to a question.
+        called: Mutex<usize>,
     }
     /// A journal in memory: every record it was given, in order. It refuses
     /// so many writes of a record that is over, as a file busy with another
@@ -2136,6 +2554,9 @@ mod tests {
                 }
                 thread::yield_now();
             }
+        }
+        fn call(&self) {
+            *self.called.lock().unwrap() += 1;
         }
         fn driver(&self, _: &Target, halt: Halt) -> Box<dyn Driver> {
             self.opened();
@@ -2208,6 +2629,7 @@ mod tests {
                 book: Arc::default(),
                 unkept: AtomicBool::new(false),
                 opened: Mutex::default(),
+                called: Mutex::default(),
             });
             Self {
                 desk: Desk::default(),
@@ -2429,6 +2851,97 @@ mod tests {
         many.push(press("button", "조회"));
         bench.start(browser(many));
         assert_eq!(steps(&bench.over()), [0, 1, 2, 3, 4, 5, 6, 10]);
+    }
+
+    #[test]
+    fn the_search_bar_takes_the_conditions_right_before_its_search() {
+        let conditions = json!([
+            {"kind": "days", "from": "2026-12-18", "to": "2026-12-18"},
+            {"kind": "field", "name": "작업자", "value": "박가상"},
+        ]);
+        let mut bench = Bench::new();
+        bench.stage().took = vec![true, false];
+        let mut run = browser(vec![
+            press("menu", "작업일보현황"),
+            press("link", "검색"),
+            note("결과 확인"),
+        ]);
+        run["conditions"] = conditions.clone();
+        bench.start(run);
+        let reply = bench.over();
+        // Only the press of a search control is filled before: a menu is
+        // pressed as it is.
+        assert_eq!(
+            bench.calls("step").len() + bench.calls("conditions").len(),
+            3
+        );
+        let calls = bench.stage().calls.clone();
+        let at = |call: &str| calls.iter().position(|c| c.starts_with(call)).unwrap();
+        assert!(at("step menu 작업일보현황") < at("conditions link 검색 2"));
+        assert!(at("conditions link 검색 2") < at("step link 검색"));
+        // The page was searched by them: it is not searched again.
+        assert!(bench.calls("seek").is_empty());
+        assert_eq!(
+            lines(&reply),
+            [
+                "- info opened",
+                "0 done",
+                "1 info filled",
+                "1 done",
+                "2 note",
+                "- info unmet"
+            ]
+        );
+        assert_eq!(reply["result"]["met"], json!([true, false]));
+        let kept = bench.kept();
+        assert_eq!(kept["conditions"], conditions);
+        assert_eq!(kept["met"], json!([true, false]));
+
+        // A page that the recording only opened is searched by them before
+        // it is read, by its own search control alone.
+        let mut bench = Bench::new();
+        bench.stage().took = vec![true, true];
+        bench.stage().bar = Some(("button", "조회".into()));
+        let mut run = browser(vec![press("menu", "월별 생산현황"), note("결과 확인")]);
+        run["conditions"] = conditions.clone();
+        bench.start(run);
+        let reply = bench.over();
+        assert_eq!(
+            lines(&reply),
+            [
+                "- info opened",
+                "0 done",
+                "1 note",
+                "1 info filled",
+                "1 info searched"
+            ]
+        );
+        assert_eq!(bench.calls("step button 조회").len(), 1);
+        assert_eq!(reply["result"]["met"], json!([true, true]));
+
+        // Nothing is filled or looked for without conditions; a bar that
+        // takes none is not searched; a search control whose name could
+        // change data is never pressed by itself.
+        for (bar, took) in [
+            (None, vec![]),
+            (Some(("button", "조회".to_string())), vec![false, false]),
+            (Some(("button", "조회 삭제".to_string())), vec![true, true]),
+        ] {
+            let mut bench = Bench::new();
+            bench.stage().bar = bar.clone();
+            bench.stage().took = took.clone();
+            let mut run = browser(vec![note("확인")]);
+            if !took.is_empty() {
+                run["conditions"] = conditions.clone();
+            }
+            bench.start(run);
+            let reply = bench.over();
+            assert!(bench.calls("step").is_empty(), "{bar:?}");
+            if took.is_empty() {
+                assert!(bench.calls("seek").is_empty());
+                assert_eq!(reply["result"].get("met"), None);
+            }
+        }
     }
 
     #[test]
@@ -3078,6 +3591,97 @@ mod tests {
             assert_eq!(reply["log"], json!([]));
             assert!(bench.calls("").is_empty());
         }
+    }
+
+    #[test]
+    fn a_run_over_the_whole_pc_goes_to_each_program_in_turn() {
+        let at = |mut step: Value, file: &str, name: &str| {
+            step["event"]["program"] = json!({"file": file, "name": name});
+            step
+        };
+        let steps = vec![
+            at(press("menu", "재고"), "erp.exe", "사내 ERP"),
+            at(press("button", "조회"), "ERP.EXE", "사내 ERP"),
+            at(press("tab", "발주"), "EXCEL.EXE", "Microsoft Excel"),
+            press("link", "상세"),
+            at(press("menu", "재고"), "erp.exe", "사내 ERP"),
+        ];
+        let asked: Run = serde_json::from_value(program(steps.clone())).unwrap();
+        assert!(asked.valid());
+        assert_eq!(programs(&asked), "사내 ERP · Microsoft Excel");
+        let mut bench = Bench::new();
+        *bench.fake.allow.lock().unwrap() = Some(mcp::Allow::Yes);
+        bench.start(program(steps));
+        let reply = bench.over();
+        assert_eq!(
+            lines(&reply),
+            [
+                "- info opened",
+                "0 done",
+                "1 done",
+                "2 info switched",
+                "2 done",
+                "3 done",
+                "4 info switched",
+                "4 done"
+            ]
+        );
+        // The first step brings its window forward too, which is no news. A
+        // step without a program stays where the one before it was.
+        assert_eq!(
+            bench.calls("switch"),
+            ["switch erp.exe", "switch EXCEL.EXE", "switch erp.exe"]
+        );
+        assert_eq!(*bench.fake.called.lock().unwrap(), 0);
+        // A recording of one window leaves the window where it is.
+        let mut bench = Bench::new();
+        *bench.fake.allow.lock().unwrap() = Some(mcp::Allow::Yes);
+        bench.start(program(vec![press("menu", "재고")]));
+        bench.over();
+        assert!(bench.calls("switch").is_empty());
+    }
+
+    #[test]
+    fn a_program_closed_on_the_way_is_asked_for_or_left_out() {
+        let mut step = press("button", "조회");
+        step["event"]["program"] = json!({"file": "EXCEL.EXE", "name": "Microsoft Excel"});
+        let steps = vec![press("menu", "재고"), step.clone(), step];
+        let mut bench = Bench::new();
+        *bench.fake.allow.lock().unwrap() = Some(mcp::Allow::Yes);
+        bench.stage().switch = VecDeque::from([Acted::Missing, Acted::Missing, Acted::Done]);
+        bench.start(program(steps));
+        let question = bench.asked("program");
+        assert_eq!(question["name"], "Microsoft Excel");
+        assert_eq!(question["step"], 1);
+        assert_eq!(question["choices"], json!(["retry", "skip", "stop"]));
+        bench.answer("retry");
+        bench.asked("program");
+        bench.answer("skip");
+        let reply = bench.over();
+        assert_eq!(
+            lines(&reply),
+            [
+                "- info opened",
+                "0 done",
+                "1 asked program",
+                "1 asked program",
+                "1 skipped",
+                "2 info switched",
+                "2 done"
+            ]
+        );
+        // Each question calls the user, whose window may be another one.
+        assert_eq!(*bench.fake.called.lock().unwrap(), 2);
+        // A program that cannot be driven ends the run.
+        let mut step = press("button", "조회");
+        step["event"]["program"] = json!({"file": "EXCEL.EXE", "name": "Microsoft Excel"});
+        let mut bench = Bench::new();
+        *bench.fake.allow.lock().unwrap() = Some(mcp::Allow::Yes);
+        bench.stage().switch = VecDeque::from([Acted::Failed("elevated")]);
+        bench.start(program(vec![step]));
+        let reply = bench.over();
+        assert_eq!(reply["result"]["reason"], "failed");
+        assert_eq!(lines(&reply), ["- info opened", "0 failed elevated"]);
     }
 
     #[test]
@@ -3857,6 +4461,51 @@ mod tests {
             with(&["signIn"], json!(1)),
             with(&["sign_in"], json!(true)),
             with(&["password"], json!("made-up")),
+            with(&["conditions"], json!({"kind": "days"})),
+            with(
+                &["conditions"],
+                json!([{"kind": "days", "from": "2026-12-18"}]),
+            ),
+            with(
+                &["conditions"],
+                json!([{"kind": "days", "from": "2026-12-18", "to": "2026-12-17"}]),
+            ),
+            with(
+                &["conditions"],
+                json!([{"kind": "days", "from": "2026-02-30", "to": "2026-03-01"}]),
+            ),
+            with(
+                &["conditions"],
+                json!([{"kind": "field", "name": "작업자", "value": "박\n가상"}]),
+            ),
+            with(
+                &["conditions"],
+                json!([{"kind": "field", "name": long(41), "value": "박가상"}]),
+            ),
+            with(
+                &["conditions"],
+                json!([{"kind": "field", "name": "작업자", "value": "박가상", "sql": "x"}]),
+            ),
+            with(
+                &["conditions"],
+                json!([
+                    {"kind": "field", "name": "작업자", "value": "박가상"},
+                    {"kind": "field", "name": "작업 자", "value": "김가상"},
+                ]),
+            ),
+            with(
+                &["conditions"],
+                json!([
+                    {"kind": "days", "from": "2026-12-18", "to": "2026-12-18"},
+                    {"kind": "days", "from": "2026-12-17", "to": "2026-12-17"},
+                ]),
+            ),
+            with(
+                &["conditions"],
+                json!((0..7)
+                    .map(|n| json!({"kind": "field", "name": format!("항목{n}"), "value": "1"}))
+                    .collect::<Vec<_>>()),
+            ),
             with(&["target", "kind"], json!("desktop")),
             with(&["target", "kind"], Value::Null),
             with(&["target", "program"], Value::Null),
@@ -3972,22 +4621,33 @@ mod tests {
         let mut bench = Bench::new();
         let table = Table {
             caption: long(200),
-            head: vec![long(100); 20],
-            rows: vec![vec![long(100); 20]; 150],
-            more: 5,
+            head: vec![long(81); COLUMNS + 1],
+            rows: vec![vec![long(81); COLUMNS + 1]; ROWS + 1],
+            more: 54,
         };
+        let field = Field {
+            name: long(50),
+            kind: "list".into(),
+            value: long(100),
+            options: vec![long(50); 130],
+        };
+        let mut fields = vec![field; 14];
+        fields[0].kind = "password".into();
         bench.stage().page = Page {
             title: format!("{}😀", long(119)),
             address: format!("https://lms.example.com/{}", "a".repeat(400)),
             headings: vec![long(200); 30],
-            tables: vec![table; 6],
+            fields,
+            tables: vec![table; TABLES + 1],
             text: long(5000),
             ..Default::default()
         };
-        bench.start(browser((0..10).map(|_| note("확인")).collect()));
+        // Two pages: how many are kept is told by the test of where pages
+        // are read.
+        bench.start(browser(vec![note("확인"), note("확인")]));
         let reply = bench.over();
         let pages = reply["result"]["pages"].as_array().unwrap();
-        assert_eq!(pages.len(), 8);
+        assert_eq!(pages.len(), 2);
         let units = |text: &Value| text.as_str().unwrap().encode_utf16().count();
         for page in pages {
             // A pair of units that does not fit whole is left out.
@@ -3997,19 +4657,28 @@ mod tests {
             let headings = page["headings"].as_array().unwrap();
             assert_eq!(headings.len(), 20);
             assert!(headings.iter().all(|h| units(h) == 120));
+            // A field of a kind no bar has is left out.
+            let fields = page["fields"].as_array().unwrap();
+            assert_eq!(fields.len(), FIELDS);
+            for field in fields {
+                assert_eq!((units(&field["name"]), units(&field["value"])), (40, 80));
+                let options = field["options"].as_array().unwrap();
+                assert_eq!(options.len(), OPTIONS);
+                assert!(options.iter().all(|o| units(o) == 40));
+            }
             let tables = page["tables"].as_array().unwrap();
-            assert_eq!(tables.len(), 4);
+            assert_eq!(tables.len(), TABLES);
             for table in tables {
                 assert_eq!(units(&table["caption"]), 120);
                 assert_eq!(table["more"], 55);
                 let head = table["head"].as_array().unwrap();
-                assert_eq!(head.len(), 12);
+                assert_eq!(head.len(), COLUMNS);
                 assert!(head.iter().all(|h| units(h) == 80));
                 let rows = table["rows"].as_array().unwrap();
-                assert_eq!(rows.len(), 100);
+                assert_eq!(rows.len(), ROWS);
                 for row in rows {
                     let cells = row.as_array().unwrap();
-                    assert_eq!(cells.len(), 12);
+                    assert_eq!(cells.len(), COLUMNS);
                     assert!(cells.iter().all(|c| units(c) == 80));
                 }
             }
@@ -4224,7 +4893,8 @@ mod tests {
                 .map(String::from)
                 .collect()
         };
-        let lists: [(&str, &[&str]); 9] = [
+        let lists: [(&str, &[&str]); 10] = [
+            ("seekWords", &SEEKS),
             ("riskyWords", &RISKY),
             ("alwaysWords", &ALWAYS),
             ("alwaysWholeWords", &ALWAYS_WORDS),

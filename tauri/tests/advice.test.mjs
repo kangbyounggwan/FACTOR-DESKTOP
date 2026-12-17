@@ -1,4 +1,4 @@
-// 화면 조언 (src/advice.ts): what is stored, what is typed in and what the
+// 메티스라이브 (src/advice.ts): what is stored, what is typed in and what the
 // Rust side sends are each checked before use. The IPC boundary is a stub;
 // no screen is read and nothing leaves the test.
 import { test } from "node:test";
@@ -7,6 +7,19 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import * as vue from "vue";
 
+const models = {};
+Function(
+  "exports",
+  ts.transpileModule(
+    readFileSync(new URL("../src/claude-models.ts", import.meta.url), "utf8"),
+    {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+    },
+  ).outputText,
+)(models);
 function load(invoke = async () => null, stored = null) {
   const source = readFileSync(
     new URL("../src/advice.ts", import.meta.url),
@@ -36,6 +49,7 @@ function load(invoke = async () => null, stored = null) {
   )(
     (id) => {
       if (id === "vue") return vue;
+      if (id === "./claude-models") return models;
       if (id === "@tauri-apps/api/core") return { invoke };
       throw Error("Unexpected import " + id);
     },
@@ -65,13 +79,22 @@ test("Stored settings keep only valid programs and domains, and stay off without
     apps: [{ file: "OUTLOOK.EXE", name: "Outlook" }],
     domains: ["example.com", "example.co.kr"],
     always: false,
+    opinion: false,
+    model: "factor",
   });
+  for (const model of [undefined, "unknown", "claude-typo-5-5", null, {}])
+    assert.equal(advice.configOf({ opinion: true, model }).opinion, false);
+  for (const model of ["factor", ...models.claudeModels.map((m) => m.id)])
+    assert.equal(advice.configOf({ opinion: true, model }).opinion, true);
+  assert.equal(advice.configOf({ opinion: "on" }).opinion, false);
   assert.equal(advice.configOf({ on: true, apps: [] }).on, false);
   assert.deepEqual(advice.configOf("garbage"), {
     on: false,
     apps: [],
     domains: [],
     always: false,
+    opinion: false,
+    model: "factor",
   });
   const loaded = load(
     undefined,
@@ -135,6 +158,46 @@ test("Reviews and cards from the Rust side are checked field by field", () => {
     app: "Outlook",
     review,
   });
+  const provider = "Claude Code";
+  const told = (opinion) =>
+    advice.cardOf({ app: "Outlook", review, opinion, provider });
+  assert.equal(
+    advice.cardOf({ app: "Outlook", review, opinion: { state: "ask" } }),
+    null,
+  );
+  assert.equal(
+    advice.cardOf({
+      app: "Outlook",
+      review,
+      opinion: { state: "ask" },
+      provider: "unknown",
+    }),
+    null,
+  );
+  for (const opinion of [
+    { state: "ask" },
+    { state: "asking" },
+    { state: "answer", lines: [{ text: "판단: 확인 후 진행", rows: 1 }] },
+    { state: "failed", why: "Claude Code 연결 필요" },
+  ])
+    assert.deepEqual(told(opinion), {
+      app: "Outlook",
+      review,
+      opinion,
+      provider,
+    });
+  assert.deepEqual(told(null), { app: "Outlook", review });
+  for (const bad of [
+    "ask",
+    { state: "sent" },
+    { state: "answer", lines: [] },
+    { state: "answer", lines: Array(5).fill({ text: "가", rows: 1 }) },
+    { state: "answer", lines: [{ text: "가".repeat(101), rows: 2 }] },
+    { state: "answer", lines: [{ text: "가", rows: 3 }] },
+    { state: "answer", lines: ["가", null] },
+    { state: "failed", why: "" },
+  ])
+    assert.equal(told(bad), null, JSON.stringify(bad));
   assert.equal(advice.cardOf({ app: 3, review }), null);
   assert.equal(
     advice.cardOf({ app: "Outlook", review: { level: "risk" } }),
@@ -180,7 +243,10 @@ test("Turning on starts the watch with the allowed files; a refused start says s
   assert.equal(store.has("factor.advice"), false);
   watching = false;
   await advice.applyAdvice(7);
-  assert.equal(advice.advice.error, "조언 모드를 시작하지 못함 · 다시 켜기");
+  assert.equal(
+    advice.advice.error,
+    "메티스라이브를 시작하지 못했습니다. 다시 켜 주세요.",
+  );
   // Removing the last program turns the mode off.
   await advice.changeAdvice(7, { apps: [] });
   assert.equal(advice.advice.config.on, false);
@@ -273,20 +339,111 @@ test("A stale status reply cannot restart a previous user's watch", async () => 
   assert.deepEqual(sent, ["status", "status"]);
 });
 
+test("Each account and reviewer needs its own grant, independent of chat", async () => {
+  const sent = [];
+  let claude = false;
+  const { advice, store } = load(async (_, { request, generation }) => {
+    sent.push(request);
+    return {
+      watching: request.kind === "start",
+      claude,
+      settingsKey: (generation === 7 ? "a" : "b").repeat(64),
+    };
+  });
+  await advice.beginAdvice(7);
+  await advice.changeAdvice(7, {
+    on: true,
+    apps: [{ file: "OUTLOOK.EXE", name: "Outlook" }],
+  });
+  assert.ok(!("opinion" in sent.at(-1)) && !("model" in sent.at(-1)));
+  assert.equal(advice.advice.claude, false);
+  await advice.changeAdvice(7, { opinion: true });
+  assert.equal(sent.at(-1).model, "factor");
+  assert.equal(sent.at(-1).opinion, true);
+  await advice.changeAdvice(7, { model: "claude-opus-5-5", opinion: true });
+  assert.ok(!("model" in sent.at(-1)));
+  await advice.changeAdvice(7, { opinion: true });
+  assert.ok(!("model" in sent.at(-1)));
+  claude = true;
+  await advice.scanApps(7);
+  await advice.changeAdvice(7, { opinion: true });
+  assert.equal(sent.at(-1).model, "claude-opus-5-5");
+  assert.equal(sent.at(-1).opinion, true);
+  assert.equal(
+    JSON.parse(store.get("factor.advice." + "a".repeat(64))).opinion,
+    true,
+  );
+  await advice.changeAdvice(7, { model: "claude-haiku-5-5" });
+  assert.equal(advice.advice.config.opinion, false);
+  assert.ok(!("model" in sent.at(-1)));
+  await advice.changeAdvice(7, { opinion: true });
+  assert.equal(sent.at(-1).model, "claude-haiku-5-5");
+  await advice.beginAdvice(8);
+  assert.equal(advice.advice.config.model, "factor");
+  assert.equal(advice.advice.config.opinion, false);
+  assert.match(advice.adviceCopy.lead(false), /이 PC에서만 처리/);
+  assert.match(advice.adviceCopy.lead(true), /선택한 글/);
+  assert.match(
+    advice.adviceCopy.consent(false),
+    /저장하거나 전송하지 않습니다/,
+  );
+  assert.match(advice.adviceCopy.consent(true), /누를 때만 선택한 글/);
+});
+test("Trial prevents misrouting, stale errors, storage of the selection and fallback", async () => {
+  const sent = [];
+  let fail;
+  const { advice, store } = load(async (_, { request }) => {
+    sent.push(request);
+    if (request.kind === "check" && request.model)
+      return new Promise((_, reject) => {
+        fail = reject;
+      });
+    return {
+      settingsKey: "a".repeat(64),
+      review: { level: null, verdict: "참고", findings: [] },
+    };
+  });
+  await advice.beginAdvice(7);
+  await advice.reviewSelection(7, "sample", "factor");
+  assert.equal(sent.length, 1);
+  await advice.changeAdvice(7, { opinion: true });
+  assert.equal(
+    await advice.reviewSelection(7, "sample", "claude-opus-5-5"),
+    null,
+  );
+  assert.equal(sent.length, 2);
+  const local = await advice.reviewSelection(7, "sample");
+  assert.equal(local.review.verdict, "참고");
+  assert.ok(!("model" in sent.at(-1)));
+  let valid = true;
+  const wait = advice.reviewSelection(7, "sample", "factor", () => valid);
+  assert.deepEqual(sent.at(-1), {
+    kind: "check",
+    text: "sample",
+    domains: [],
+    model: "factor",
+  });
+  valid = false;
+  fail("이전 요청 오류");
+  assert.equal(await wait, null);
+  assert.equal(advice.advice.error, "");
+  assert.equal(sent.length, 4);
+  assert.ok(![...store.values()].join("").includes("sample"));
+});
 test("Errors from the Rust side show only short Korean messages", async () => {
   const { advice } = load(async () => {
-    throw "이 버전에서는 화면 조언을 쓸 수 없습니다.";
+    throw "이 버전에서는 메티스라이브를 쓸 수 없습니다.";
   });
   await advice.beginAdvice(1);
   await advice.scanApps(1);
   assert.equal(
     advice.advice.error,
-    "이 버전에서는 화면 조언을 쓸 수 없습니다.",
+    "이 버전에서는 메티스라이브를 쓸 수 없습니다.",
   );
   const raw = load(async () => {
     throw new Error("os error 5 at C:\\Users\\someone");
   }).advice;
   await raw.beginAdvice(1);
-  await raw.checkAdvice(1, "text");
-  assert.equal(raw.advice.error, "화면 조언 요청 실패 · 다시 시도");
+  await raw.reviewSelection(1, "text");
+  assert.equal(raw.advice.error, "메티스라이브 요청 실패 · 다시 시도");
 });

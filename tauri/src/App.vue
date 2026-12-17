@@ -32,6 +32,7 @@ import {
   LogOut,
   MessageSquare,
   PanelLeft,
+  Play,
   Plus,
   Settings2,
   ShieldCheck,
@@ -65,7 +66,7 @@ import FactorAccountRow from "./FactorAccount.vue";
 import { displayName } from "./factor-profile";
 import { seohanEntry } from "./seohan";
 import { useDiagnostics } from "./diagnostics";
-import type { Phase, Turn } from "./harness-contract";
+import type { Phase, Thread, Turn } from "./harness-contract";
 import { version as appVersion } from "../package.json";
 import ServerSettings from "./ServerSettings.vue";
 import SettingsRail from "./SettingsRail.vue";
@@ -78,6 +79,9 @@ import AgentPanel from "./AgentPanel.vue";
 import SettingsAgents from "./SettingsAgents.vue";
 import SettingsAdvice from "./SettingsAdvice.vue";
 import { beginAdvice, clearAdvice } from "./advice";
+import { useLiveReview } from "./gemini/review";
+import { clockLabel } from "./gemini/state";
+import LiveSettings from "./gemini/LiveSettings.vue";
 import {
   agentCopy,
   agentTools,
@@ -149,6 +153,11 @@ import {
 } from "./skills/automation";
 import type { Automation } from "./skills/model";
 import SkillResponse from "./skills/SkillResponse.vue";
+import RunTurn from "./skills/RunTurn.vue";
+import { useRunChats } from "./skills/conversation";
+import { conditionText, type Saved } from "./skills/conditions";
+import { nextRun, scheduleOf } from "./skills/automation";
+import { copy } from "./skills/model";
 const SkillStudio = defineAsyncComponent(
   () => import("./skills/SkillStudio.vue"),
 );
@@ -193,6 +202,9 @@ const {
   reset: resetPreferences,
 } = usePreferences(() => profile.value?.identifier);
 const cloud = computed(() => profile.value?.track === "cloud");
+const liveReview = useLiveReview(() =>
+  cloud.value && !props.loggingOut ? props.account.generation : 0,
+);
 // MCP 및 플러그인 on the cloud track lists the built-in tools and the
 // approval policy; the other tracks keep the plugin panel below.
 const mcpCommon = computed(
@@ -289,6 +301,14 @@ onMounted(() => {
   skills.runs.dock(null);
 });
 onUnmounted(() => sessions.dispose());
+// One conversation per automation: its runs and what was said about them.
+// A question in it asks Claude first where this build has Claude.
+const runChats = useRunChats({
+  studio: skills,
+  sessions,
+  target: () =>
+    agentTools(profile.value).includes("claude") ? "claude" : "factor",
+});
 const capture = useCapture(({ skill, url, note }) => {
   skills.edit(skill, "", skill.steps, url, note);
   void go("skills");
@@ -343,6 +363,7 @@ const harness = useHarness(profile, () => openSettings("plugins"), countUse, {
   tasks,
   skills: skills.ask,
   recorded: capture.add,
+  runs: runChats.harness,
   registrationOnly: true,
   registered: gateway.check,
   company,
@@ -514,7 +535,12 @@ function chooseTarget(id: string) {
   setNotice("");
   void nextTick(() => composer.value?.focus());
 }
-const promptHint = computed(
+const promptHint = computed(() =>
+  harness.current.automation
+    ? "‘실행해’ · ‘금일 작업자 박가상 실적 확인’처럼 입력"
+    : promptHints.value,
+);
+const promptHints = computed(
   () =>
     ({
       factor: "FACTOR에 질문하거나 ‘내일 9시 회의 일정 추가’처럼 입력하세요",
@@ -587,9 +613,19 @@ const showExamples = ref(false);
 const view = ref<
   "chat" | "settings" | "mcp" | "report" | "history" | "skills" | "run"
 >("chat");
-// The run session on show; the run whose browser pane was closed there; a
-// run started here by hand, whose session opens as soon as it is known.
-const shown = reactive({ session: "", closed: "", follow: "" });
+// The run record on show, and the run whose browser pane was closed.
+const shown = reactive({ session: "", closed: "" });
+// The run whose browser the pane shows: the one on show in its record, or
+// in the conversation of its automation.
+const paneSession = computed(() => {
+  const runs = skills.runs.state,
+    now = runs.live;
+  if (view.value === "run") return shown.session;
+  const automation = harness.current.automation;
+  if (view.value !== "chat" || !automation) return "";
+  if (live(now)) return now.run?.id === automation ? (now.session ?? "") : "";
+  return runChats.ownerOf(runs.browser) === automation ? runs.browser : "";
+});
 // The FACTOR browser docked on the right: beside the session of the browser
 // run going on, or for 미리 로그인 beside the automation dialog.
 const pane = computed<"" | "run" | "open">(() => {
@@ -597,12 +633,13 @@ const pane = computed<"" | "run" | "open">(() => {
     now = runs.live;
   if (view.value === "skills")
     return runs.preview && runs.preview.opened !== false ? "open" : "";
-  if (view.value !== "run" || shown.closed === shown.session) return "";
+  const session = paneSession.value;
+  if (!session || shown.closed === session) return "";
   // Once the run is over its browser stays as long as it is docked.
   const mine = live(now)
-    ? now.run?.kind === "browser" && now.session === shown.session
-    : runs.browser === shown.session && now.docked;
-  return mine && !!shown.session ? "run" : "";
+    ? now.run?.kind === "browser" && now.session === session
+    : runs.browser === session && now.docked;
+  return mine ? "run" : "";
 });
 const inSettings = computed(
   () => view.value === "settings" || view.value === "mcp",
@@ -965,6 +1002,7 @@ const sources: Record<Turn["source"], string> = {
   claude: "Claude · 개별 질문",
   account: agentCopy.chat.source,
   mcp: "MCP 도구",
+  run: "이 PC · 자동화",
   none: "실행 안 함",
 };
 // Announce prompts that need the user (approval, login, native confirmation)
@@ -1019,13 +1057,34 @@ watch(
 );
 type Recent =
   | { type: "chat"; thread: (typeof harness.threads)[number]; at: number }
-  | { type: "run"; head: Head; at: number };
-// Conversations keep their own order; each run goes in by its start.
+  | { type: "run"; thread: Thread; head?: Head; at: number };
+// Conversations keep their own order; the conversation of an automation
+// goes in by its latest run or what was said in it last.
 const recents = computed(() => {
   const q = search.value.trim().toLocaleLowerCase();
-  const runs: Recent[] = sessions.state.list
-    .filter((head) => !q || head.name.toLocaleLowerCase().includes(q))
-    .map((head) => ({ type: "run", head, at: head.started }));
+  const runs: Recent[] = [...runChats.threads.values()]
+    .filter(
+      (thread) =>
+        (thread.turns.length || thread === harness.current) &&
+        (!q ||
+          [thread.title, ...thread.turns.flatMap((t) => [t.question, t.answer])]
+            .join("\n")
+            .toLocaleLowerCase()
+            .includes(q)),
+    )
+    .map((thread): Recent => {
+      const head = sessions.state.list.find(
+        (h) => h.automationId === thread.automation,
+      );
+      const said = thread.turns.at(-1)?.created ?? 0;
+      return {
+        type: "run",
+        thread,
+        head,
+        at: Math.max(head?.started ?? 0, said, touched.get(thread.id) ?? 0),
+      };
+    })
+    .sort((a, b) => b.at - a.at);
   const list: Recent[] = [];
   let r = 0;
   for (const thread of visibleThreads.value) {
@@ -1047,6 +1106,53 @@ const runLabel = (head: Head) =>
   [head.name, sessionStates[runStatus(head)], shortWhen(head.started)].join(
     " · ",
   );
+// The line on top of the conversation of an automation: when it runs and
+// what it looks for.
+const runAutomation = computed(() =>
+  skills.db.automations?.find((a) => a.id === harness.current.automation),
+);
+const runChatLine = computed(() => {
+  const a = runAutomation.value;
+  if (!harness.current.automation) return "";
+  if (!a) return "자동화 삭제됨 · 실행 기록만 남음";
+  return [
+    scheduleOf(a),
+    a.repeat === "manual" ? "" : nextRun(a, today.now.value),
+    a.conditions?.length
+      ? "조건 " + a.conditions.map(conditionText).join(" · ")
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+});
+// The newest run of the conversation on show opens on its result.
+const lastRunTurn = computed(() => {
+  const turns = harness.current.turns;
+  for (let i = turns.length - 1; i >= 0; i--) if (turns[i].run) return turns[i];
+  return undefined;
+});
+// The run whose session the conversation on show tells of, for the run
+// bar: it says nothing of what is on show.
+const viewing = computed(() => {
+  if (view.value === "run") return shown.session;
+  const t = harness.current;
+  if (view.value !== "chat" || !t.automation) return "";
+  const now = skills.runs.state.live;
+  if (live(now) && now.run?.id === t.automation) return now.session ?? "";
+  for (let i = t.turns.length - 1; i >= 0; i--)
+    if (t.turns[i].run?.session) return t.turns[i].run!.session;
+  return "";
+});
+// What the conversation on show last ran is seen.
+watch(
+  viewing,
+  (session) => {
+    const automation = harness.current.automation;
+    if (session && automation && view.value === "chat")
+      runChats.markSeen(automation, session);
+  },
+  { immediate: true },
+);
 const sessionName = computed(
   () =>
     sessions.state.list.find((s) => s.id === shown.session)?.name ??
@@ -1449,16 +1555,61 @@ async function selectThread(id: string) {
   restoreConversation();
   await go("chat");
 }
+// A run opens in the conversation of its automation.
 async function openSession(id: string) {
+  const automation = runChats.ownerOf(id);
+  if (automation) return openRuns(automation, id);
+  await openRecord(id);
+}
+// The record of one run, step by step.
+async function openRecord(id: string) {
   if (held()) return;
   shown.session = id;
   await go("run");
 }
-// A run by hand opens its session. One that waits behind another does not
-// move the user later.
+async function openRuns(automation: string, session = "") {
+  if (held()) return;
+  const t = runChats.thread(automation);
+  if (harness.busy && harness.current !== t) {
+    setNotice("진행 중인 답변을 마치거나 취소한 뒤 열기", 6);
+    return;
+  }
+  harness.open(t);
+  restoreConversation();
+  await go("chat");
+  if (harness.current !== t) return;
+  await runChats.open(automation);
+  await nextTick();
+  if (session)
+    transcript.value
+      ?.querySelector<HTMLElement>('[data-session="' + session + '"]')
+      ?.scrollIntoView({ block: "start" });
+}
+// A run by hand goes into the conversation of its automation, which opens
+// unless another run is still in front of it.
 function runNow(a: Automation) {
   const idle = !skills.runs.state.run && !live(skills.runs.state.live);
-  if (skills.launch(a) && idle) shown.follow = a.id;
+  if (!skills.launch(a)) return;
+  runChats.expect(a.id);
+  if (idle || harness.current.automation === a.id) void openRuns(a.id);
+}
+// The conditions of a run kept for each run of its automation.
+async function pinConditions(automation: string, conditions: Saved[]) {
+  const library = copy(skills.db);
+  const a = library.automations?.find((x) => x.id === automation);
+  if (!a) return;
+  a.conditions = conditions;
+  if (await skills.save(library))
+    setNotice(
+      "다음 실행부터 사용 · " + conditions.map(conditionText).join(" · "),
+      6,
+    );
+}
+// FACTOR's own chat does not read a run: the question goes to the user's
+// AI account instead, back in the composer.
+async function askWithAccount(turn: Turn) {
+  chooseSource("claude");
+  if (target.value === "claude") await editQuestion(turn.question);
 }
 // The list follows the runs: a new one shows at once, one that ended with
 // how it ended, once more a moment later for a record still being written.
@@ -1472,28 +1623,9 @@ watch(liveSession, (session, before) => {
   relist = setTimeout(() => void sessions.list(), 1500);
 });
 onUnmounted(() => clearTimeout(relist));
-watch(
-  () => [skills.runs.state.live.run?.id, liveSession.value] as const,
-  ([id, session]) => {
-    if (session && id === shown.follow) {
-      shown.follow = "";
-      void openSession(session);
-    }
-  },
-);
-watch(
-  () => !!shown.follow && !skills.runs.pending(shown.follow),
-  (gone) => {
-    if (gone) shown.follow = "";
-  },
-);
-// Gone elsewhere before the run started: the user stays there.
-watch(view, () => {
-  shown.follow = "";
-});
 function closePane() {
   if (pane.value === "open") skills.runs.closePreview();
-  else shown.closed = shown.session;
+  else shown.closed = paneSession.value;
   void nextTick(() =>
     (
       document.querySelector<HTMLElement>('[data-testid="session-browser"]') ??
@@ -2129,34 +2261,58 @@ const production = computed(() => {
           <p v-if="!recents.length">
             {{ search ? "검색 결과가 없습니다." : "아직 대화가 없습니다." }}
           </p>
-          <template
-            v-for="item in recents"
-            :key="item.type === 'run' ? 'r' + item.head.id : item.thread.id"
-          >
+          <template v-for="item in recents" :key="item.thread.id">
             <button
               v-if="item.type === 'run'"
               class="recent-run"
               data-testid="recent-run"
-              :data-state="runStatus(item.head)"
-              :aria-current="
-                view === 'run' && shown.session === item.head.id
+              :data-state="item.head ? runStatus(item.head) : 'idle'"
+              :data-unread="
+                item.thread.automation &&
+                runChats.unread(item.thread.automation)
                   ? 'true'
                   : undefined
               "
-              :title="
-                [
-                  item.head.name,
-                  sessionStates[runStatus(item.head)],
-                  stamp(item.head.started),
-                ].join(' · ')
+              :aria-current="
+                (view === 'chat' && harness.current === item.thread) ||
+                (view === 'run' &&
+                  !!item.head &&
+                  runChats.ownerOf(shown.session) === item.thread.automation)
+                  ? 'true'
+                  : undefined
               "
-              :aria-label="runLabel(item.head)"
-              @click="openSession(item.head.id)"
+              :disabled="harness.busy && harness.current !== item.thread"
+              :title="
+                item.head
+                  ? [
+                      item.thread.title,
+                      sessionStates[runStatus(item.head)],
+                      stamp(item.head.started),
+                    ].join(' · ')
+                  : item.thread.title
+              "
+              :aria-label="
+                item.head
+                  ? runLabel({ ...item.head, name: item.thread.title }) +
+                    (item.thread.automation &&
+                    runChats.unread(item.thread.automation)
+                      ? ' · 새 결과'
+                      : '')
+                  : item.thread.title
+              "
+              @click="openRuns(item.thread.automation!)"
             >
               <Zap :size="15" aria-hidden="true" /><span>{{
-                item.head.name
+                item.thread.title
               }}</span
-              ><small
+              ><small v-if="item.head"
+                ><b
+                  v-if="
+                    item.thread.automation &&
+                    runChats.unread(item.thread.automation)
+                  "
+                  class="new-result"
+                  >새 결과 · </b
                 >{{ sessionStates[runStatus(item.head)] }} ·
                 {{ shortWhen(item.head.started) }}</small
               >
@@ -2264,6 +2420,29 @@ const production = computed(() => {
           data-tauri-drag-region
           aria-hidden="true"
         ></span>
+        <div
+          v-if="liveReview.active()"
+          class="live-review-bar"
+          data-testid="live-review-bar"
+        >
+          <button
+            type="button"
+            @click="openSettings('advice')"
+            aria-label="메티스라이브 열기"
+          >
+            Gemini Live
+            <span v-if="liveReview.state.phase === 'live'">{{
+              clockLabel(liveReview.state.snapshot.remaining)
+            }}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="live-review-stop"
+            @click="liveReview.stop()"
+          >
+            종료
+          </button>
+        </div>
         <button
           v-if="harness.authenticated && !cloud"
           data-testid="end-session"
@@ -2361,7 +2540,7 @@ const production = computed(() => {
           :can-resume="
             view === 'chat' || view === 'skills' || view === 'history'
           "
-          :viewing="view === 'run' ? shown.session : ''"
+          :viewing="viewing"
           @open="openWork()"
           @session="openSession"
           @away="heading?.focus()"
@@ -2503,6 +2682,28 @@ const production = computed(() => {
             :class="{ welcome: !latest }"
             aria-label="업무 대화"
           >
+            <div
+              v-if="harness.current.automation"
+              class="run-chat-bar"
+              data-testid="run-chat-bar"
+            >
+              <Zap :size="16" aria-hidden="true" />
+              <span data-testid="run-chat-line">{{ runChatLine }}</span>
+              <button
+                v-if="runAutomation"
+                type="button"
+                class="secondary"
+                data-testid="run-chat-run"
+                :disabled="skills.runs.pending(runAutomation.id)"
+                @click="runNow(runAutomation)"
+              >
+                <Play :size="15" />{{
+                  skills.runs.pending(runAutomation.id)
+                    ? "실행 중"
+                    : "지금 실행"
+                }}
+              </button>
+            </div>
             <h2 v-if="!latest" class="greeting">
               {{
                 target === "factor" || target === "claude"
@@ -2542,7 +2743,7 @@ const production = computed(() => {
                   :data-turn="turn.id"
                   tabindex="-1"
                 >
-                  <div class="question">
+                  <div v-if="turn.question" class="question">
                     <span class="speaker">나</span>
                     <p>{{ turn.question }}</p>
                   </div>
@@ -2570,6 +2771,13 @@ const production = computed(() => {
                             : "FACTOR"
                         }}</b
                       ><span
+                        v-if="
+                          !(
+                            turn.run &&
+                            turn.source === 'run' &&
+                            turn.phase === 'done'
+                          )
+                        "
                         class="phase"
                         :class="{ 'sr-only': liveServerReply(turn) }"
                         :data-phase="
@@ -2580,6 +2788,20 @@ const production = computed(() => {
                         >{{ phaseLabel(turn) }}</span
                       >
                     </div>
+                    <RunTurn
+                      v-if="turn.run"
+                      :turn="turn"
+                      :studio="skills"
+                      :sessions="sessions"
+                      :chats="runChats"
+                      :latest="turn === lastRunTurn"
+                      :pane="pane === 'run' && paneSession === turn.run.session"
+                      @record="openRecord"
+                      @again="runAutomation && runNow(runAutomation)"
+                      @browser="shown.closed = ''"
+                      @task="addRunTask"
+                      @pin="(c) => pinConditions(turn.run!.automation, c)"
+                    />
                     <ToolActivity
                       v-if="
                         turn.activity &&
@@ -2671,7 +2893,10 @@ const production = computed(() => {
                       @opening="onReplyOpening"
                     />
                     <p
-                      v-else-if="turn.answer"
+                      v-else-if="
+                        turn.answer &&
+                        !(turn.source === 'run' && turn.phase === 'done')
+                      "
                       v-show="
                         !turn.scheduling ||
                         !turn.taskAction ||
@@ -2681,7 +2906,11 @@ const production = computed(() => {
                     >
                       {{ turn.answer }}
                     </p>
-                    <p v-else>
+                    <p
+                      v-else-if="
+                        !(turn.source === 'run' && turn.phase === 'done')
+                      "
+                    >
                       {{
                         phaseOf(turn) === "login"
                           ? "사내 로그인 후 질문을 보낼 수 있습니다."
@@ -2721,7 +2950,17 @@ const production = computed(() => {
                       @open="openPriorDraft(turn)"
                     />
                     <button
-                      v-if="
+                      v-if="turn.askAccount && latest?.id === turn.id"
+                      type="button"
+                      class="secondary turn-action"
+                      data-testid="ask-account"
+                      :disabled="harness.busy"
+                      @click="askWithAccount(turn)"
+                    >
+                      {{ agentCopy.picker.claude }}로 질문
+                    </button>
+                    <button
+                      v-else-if="
                         phaseOf(turn) === 'setup' &&
                         turn.needsConnector &&
                         !turn.seohan &&
@@ -2790,6 +3029,7 @@ const production = computed(() => {
                         selected &&
                         turn.id === selected.id &&
                         !turn.clarification &&
+                        turn.source !== 'run' &&
                         !liveServerReply(turn)
                       "
                       :key="turn.id"
@@ -3065,6 +3305,7 @@ const production = computed(() => {
                     <div
                       v-if="
                         !turn.clarification &&
+                        turn.source !== 'run' &&
                         [
                           'done',
                           'cancelled',
@@ -3187,6 +3428,30 @@ const production = computed(() => {
               <p v-if="harness.error" class="failure" role="alert">
                 {{ harness.error }}
               </p>
+              <label
+                v-if="
+                  harness.current.automation &&
+                  target === 'claude' &&
+                  !agentPick
+                "
+                class="run-share"
+                data-testid="run-share"
+              >
+                <input
+                  type="checkbox"
+                  :checked="harness.current.share !== false"
+                  :disabled="harness.busy"
+                  @change="
+                    harness.current.share = (
+                      $event.target as HTMLInputElement
+                    ).checked
+                  "
+                />
+                <span
+                  >최근 실행 결과 함께 전달 · 대화마다 처음 한 번 Windows
+                  확인</span
+                >
+              </label>
               <form
                 class="composer"
                 aria-label="질문 입력"
@@ -3443,8 +3708,14 @@ const production = computed(() => {
           />
           <SettingsAdvice
             v-if="section === 'advice' && cloud"
+            :agents="enabledAgents.includes('claude')"
             :generation="account.generation"
-          />
+            @agents="openSettings('agents')"
+          >
+            <template #live>
+              <LiveSettings :key="account.generation" :review="liveReview" />
+            </template>
+          </SettingsAdvice>
           <SessionUsage
             v-if="section === 'usage'"
             :usage="usage"
@@ -3806,6 +4077,67 @@ const production = computed(() => {
 }
 .recent-run[data-state="stopped"] small {
   color: #9a2f21;
+}
+.recent-run[data-unread] span {
+  font-weight: 650;
+}
+.recent-run small .new-result {
+  color: #1d4fb0;
+  font-weight: 650;
+}
+/* The conversation of an automation: when it runs and what it looks for,
+   above its runs. */
+.run-chat-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 820px;
+  width: calc(100% - 32px);
+  margin: 10px auto 0;
+  padding: 8px 10px 8px 14px;
+  border: 1px solid var(--panel-line);
+  border-radius: 10px;
+  background: white;
+  font-size: 13px;
+  color: #43464d;
+}
+.run-chat-bar > svg {
+  flex: none;
+  color: #2156bd;
+}
+.run-chat-bar span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.run-chat-bar button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.run-share {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 7px;
+  width: 100%;
+  margin: 0 0 7px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  color: #5d6068;
+  text-align: left;
+}
+.run-share input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+}
+.run-share span {
+  flex: 1;
+  min-width: 0;
 }
 .recent-list .recent-fault {
   color: #8d5100;

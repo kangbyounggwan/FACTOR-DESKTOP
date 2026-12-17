@@ -36,6 +36,7 @@ class Channel {
 function load(invoke) {
   const tauri = { "@tauri-apps/api/core": { Channel, invoke } };
   const agent = moduleFor("agent-link", {
+    "./claude-models": moduleFor("claude-models"),
     ...tauri,
     vue,
     "./tool-activity.mjs": activity,

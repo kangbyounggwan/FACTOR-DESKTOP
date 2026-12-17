@@ -864,7 +864,7 @@ try {
     rail.indexOf("settings-agents"),
     rail.indexOf("settings-plugins") + 1,
   );
-  // 화면 조언 follows in cloud builds, then 사용량.
+  // 메티스라이브 follows in cloud builds, then 사용량.
   assert.equal(
     rail.indexOf("settings-advice"),
     rail.indexOf("settings-agents") + 1,

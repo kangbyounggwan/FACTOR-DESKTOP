@@ -120,129 +120,217 @@ fn hits(hay: &str, words: &[&str]) -> Vec<usize> {
     found.sort_unstable();
     found
 }
-/// The first place where a word of `a` and a word of `b` stand within
-/// `within` characters of each other: the byte range from one to the other.
-fn near(hay: &str, a: &[&str], b: &[&str], within: usize) -> Option<(usize, usize)> {
+/// The two closest candidates on either side of a hit suffice. Repeated
+/// input must not generate a quadratic number of word pairs.
+fn near(hay: &str, a: &[&str], b: &[&str], within: usize) -> bool {
     let ys = hits(hay, b);
-    hits(hay, a).into_iter().find_map(|x| {
-        ys.iter().find_map(|&y| {
-            let (from, to) = (x.min(y), x.max(y));
-            (hay[from..to].chars().count() <= within).then_some((from, to))
-        })
+    hits(hay, a).into_iter().any(|x| {
+        let i = ys.partition_point(|&y| y < x);
+        ys[i.saturating_sub(1)..ys.len().min(i + 1)]
+            .iter()
+            .any(|&y| {
+                x.abs_diff(y) <= within * 4 && hay[x.min(y)..x.max(y)].chars().count() <= within
+            })
     })
 }
-/// The text around a byte range, `reach` characters each way.
-fn around(hay: &str, (from, to): (usize, usize), reach: usize) -> &str {
-    let start = hay[..from]
-        .char_indices()
-        .rev()
-        .nth(reach.saturating_sub(1))
-        .map_or(0, |(at, _)| at);
-    let end = hay[to..]
-        .char_indices()
-        .nth(reach)
-        .map_or(hay.len(), |(at, _)| to + at);
-    &hay[start..end]
+
+fn has(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| text.contains(w))
 }
-/// "Never send your password": a warning, not a request.
-fn negated(text: &str) -> bool {
-    [
-        "마세요",
-        "말아",
-        "말고",
-        "않습니다",
-        "않는",
-        "금지",
-        "never",
-        "do not",
-        "don't",
-    ]
-    .iter()
-    .any(|w| text.contains(w))
+
+/// Scope a warning to its own clause. A quoted prevention notice must not
+/// cancel a separate payment instruction in the same selection.
+fn clauses(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['.', '!', '?', ';', '\n', '。', '！', '？', '…'])
+        .flat_map(|s| s.split("하지만"))
+        .flat_map(|s| s.split("그러나"))
+        .flat_map(|s| s.split("다만"))
+        .flat_map(|s| s.split(" instead "))
+        .flat_map(|s| s.split(" but "))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn instruction(low: &str) -> bool {
+    has(
+        low,
+        &[
+            "부탁",
+            "바랍니다",
+            "해 줘",
+            "해주세요",
+            "해 주세요",
+            "보내 주세요",
+            "보내주세요",
+            "보내 주시",
+            "보내주시",
+            "요망",
+            "하셔야",
+            "please",
+            "kindly",
+        ],
+    )
+}
+
+fn preventive(low: &str) -> bool {
+    has(
+        low,
+        &[
+            "마세요",
+            "마십시오",
+            "말아",
+            "말고",
+            "않습니다",
+            "않는",
+            "금지",
+            "할 수 없습니다",
+            "never ",
+            "do not ",
+            "don't ",
+        ],
+    ) || (!instruction(low)
+        && has(
+            low,
+            &[
+                "주의",
+                "조심",
+                "경고",
+                "예방",
+                "수법",
+                "교육",
+                "대응 방법",
+                "위험 신호",
+                "신고",
+                "사기 사례",
+                "beware",
+                "warning",
+                "prevention",
+                "red flag",
+            ],
+        ))
 }
 
 fn account_change(low: &str) -> bool {
-    near(
-        low,
-        &[
-            "계좌",
-            "입금처",
-            "결제처",
-            "bank account",
-            "bank detail",
-            "banking detail",
-            "remittance",
-        ],
-        &[
-            "변경",
-            "바뀌",
-            "바꾸",
-            "변동",
-            "새 계좌",
-            "새로운 계좌",
-            "신규 계좌",
-            "다른 계좌",
-            "changed",
-            "new account",
-            "new bank",
-            "updated",
-        ],
-        20,
-    )
-    .is_some_and(|span| {
-        !around(low, span, 12).contains("변경 없") && !negated(around(low, span, 12))
+    const RECIPIENT: &[&str] = &[
+        "계좌",
+        "입금처",
+        "결제처",
+        "통장",
+        "수취처",
+        "bank account",
+        "bank detail",
+        "banking detail",
+        "remittance",
+    ];
+    const TRANSFER: &[&str] = &[
+        "입금", "송금", "이체", "대금", "지급", "보내", "결제", "transfer", "remit", "payment",
+        "wire",
+    ];
+    if !has(low, RECIPIENT) {
+        return false;
+    }
+    clauses(low).any(|clause| {
+        if preventive(clause) {
+            return false;
+        }
+        let compact: String = clause.chars().filter(|c| !c.is_whitespace()).collect();
+        if has(
+            &compact,
+            &[
+                "변경없",
+                "변경이없",
+                "변경은없",
+                "바뀌지않",
+                "변동없",
+                "변동이없",
+                "unchanged",
+                "nochange",
+            ],
+        ) {
+            return false;
+        }
+        let changed = near(
+            clause,
+            RECIPIENT,
+            &["변경", "바뀌", "바꾸", "변동", "교체", "changed", "updated"],
+            20,
+        );
+        let redirect = near(
+            clause,
+            RECIPIENT,
+            &[
+                "대신",
+                "개설",
+                "신규",
+                "새로",
+                "다른",
+                "new bank",
+                "new account",
+            ],
+            18,
+        ) || has(
+            &compact,
+            &["새계좌", "새통장", "새입금처", "새수취처", "새결제처"],
+        );
+        changed || (redirect && (instruction(clause) || has(clause, TRANSFER)))
     })
 }
+
 fn credential_request(low: &str) -> bool {
-    near(
-        low,
-        &[
-            "비밀번호",
-            "패스워드",
-            "password",
-            "otp",
-            "인증번호",
-            "인증 번호",
-            "보안카드",
-            "보안 카드",
-            "pin 번호",
-        ],
-        &[
-            "알려",
-            "보내",
-            "회신",
-            "입력해",
-            "적어",
-            "확인해 주",
-            "send",
-            "reply",
-            "confirm your",
-        ],
-        25,
-    )
-    .is_some_and(|span| !negated(around(low, span, 16)))
+    clauses(low).any(|s| {
+        !preventive(s)
+            && near(
+                s,
+                &[
+                    "비밀번호",
+                    "패스워드",
+                    "password",
+                    "otp",
+                    "인증번호",
+                    "인증 번호",
+                    "보안카드",
+                    "보안 카드",
+                    "pin 번호",
+                ],
+                &[
+                    "알려",
+                    "보내",
+                    "회신",
+                    "입력해",
+                    "적어",
+                    "확인해 주",
+                    "send",
+                    "reply",
+                    "confirm your",
+                ],
+                25,
+            )
+    })
 }
+
 fn urgent_payment(low: &str) -> bool {
-    near(
-        low,
-        &[
-            "긴급",
-            "급히",
-            "급하게",
-            "즉시",
-            "오늘 중",
-            "오늘중",
-            "당일",
-            "asap",
-            "urgent",
-            "immediately",
-        ],
-        &[
-            "송금", "이체", "입금", "결제", "지급", "transfer", "wire", "payment",
-        ],
-        30,
-    )
-    .is_some()
+    clauses(low).any(|s| {
+        !preventive(s)
+            && near(
+                s,
+                &[
+                    "긴급",
+                    "급히",
+                    "급하게",
+                    "즉시",
+                    "오늘 중",
+                    "오늘중",
+                    "당일",
+                    "asap",
+                    "urgent",
+                    "immediately",
+                ],
+                &[
+                    "송금", "이체", "입금", "결제", "지급", "transfer", "wire", "payment",
+                ],
+                30,
+            )
+    })
 }
 
 /// Runs of digits joined by single dashes or spaces, as digit groups.
@@ -275,7 +363,7 @@ fn numbers(text: &str) -> Vec<Vec<String>> {
     }
     out
 }
-fn resident(groups: &[String]) -> bool {
+pub(super) fn resident(groups: &[String]) -> bool {
     let joined: String = groups.concat();
     let shape: Vec<usize> = groups.iter().map(String::len).collect();
     if !matches!(shape.as_slice(), [6, 7] | [13]) || joined.len() != 13 {
@@ -286,7 +374,7 @@ fn resident(groups: &[String]) -> bool {
     let day = digit(4) * 10 + digit(5);
     (1..=12).contains(&month) && (1..=31).contains(&day) && (1..=8).contains(&digit(6))
 }
-fn card(groups: &[String]) -> bool {
+pub(super) fn card(groups: &[String]) -> bool {
     let joined: String = groups.concat();
     let shape = groups.iter().map(String::len).collect::<Vec<_>>();
     if !(shape == [4, 4, 4, 4] || shape == [16]) {
@@ -633,7 +721,35 @@ fn verdict(level: Option<Level>) -> &'static str {
     match level {
         Some(Level::Risk) => "진행 보류 권장",
         Some(Level::Caution) => "확인 후 진행",
-        _ => "진행 가능",
+        Some(Level::Note) => "참고 사항",
+        None => "특이 사항 미발견",
+    }
+}
+
+pub(super) fn account_change_finding() -> Finding {
+    Finding {
+        rule: "account_change",
+        level: Level::Risk,
+        title: "계좌 변경 요청",
+        detail: "기존 연락처로 전화해 확인 · 메일 회신으로 확인 금지".into(),
+    }
+}
+
+pub(super) fn credential_request_finding() -> Finding {
+    Finding {
+        rule: "credential_request",
+        level: Level::Risk,
+        title: "인증 정보 요청",
+        detail: "비밀번호 · OTP · 인증번호는 메일 · 메신저로 보내지 않음".into(),
+    }
+}
+
+pub(super) fn urgent_payment_finding() -> Finding {
+    Finding {
+        rule: "urgent_payment",
+        level: Level::Caution,
+        title: "급한 송금 · 결제 요청",
+        detail: "요청자 · 결재 절차 확인 후 진행".into(),
     }
 }
 
@@ -653,20 +769,10 @@ pub(crate) fn review(seen: &Seen, rules: &Rules) -> Review {
     };
     let low = body.to_lowercase();
     if account_change(&low) {
-        out.push(Finding {
-            rule: "account_change",
-            level: Level::Risk,
-            title: "계좌 변경 요청",
-            detail: "기존 연락처로 전화해 확인 · 메일 회신으로 확인 금지".into(),
-        });
+        out.push(account_change_finding());
     }
     if credential_request(&low) {
-        out.push(Finding {
-            rule: "credential_request",
-            level: Level::Risk,
-            title: "인증 정보 요청",
-            detail: "비밀번호 · OTP · 인증번호는 메일 · 메신저로 보내지 않음".into(),
-        });
+        out.push(credential_request_finding());
     }
     let files: Vec<(String, bool)> = if seen.drag {
         risky_files(&body, false)
@@ -709,12 +815,7 @@ pub(crate) fn review(seen: &Seen, rules: &Rules) -> Review {
         lookalikes(&found, rules, &mut out);
     }
     if urgent_payment(&low) {
-        out.push(Finding {
-            rule: "urgent_payment",
-            level: Level::Caution,
-            title: "급한 송금 · 결제 요청",
-            detail: "요청자 · 결재 절차 확인 후 진행".into(),
-        });
+        out.push(urgent_payment_finding());
     }
     if seen.drag || act == Some(Action::Send) {
         let (residents, cards) = personal(&body);
@@ -792,6 +893,10 @@ pub(crate) fn review(seen: &Seen, rules: &Rules) -> Review {
         }
         None => {}
     }
+    rank(out)
+}
+
+pub(super) fn rank(mut out: Vec<Finding>) -> Review {
     // The gravest first; in a level, the order the rules ran in.
     out.sort_by(|a, b| b.level.cmp(&a.level));
     out.truncate(SHOWN);
@@ -849,6 +954,37 @@ mod tests {
         assert!(!rules_of(&calm).contains(&"account_change"));
         let window = review(&drag("계좌 조회는 새 창에서 하세요"), &Rules::default());
         assert!(!rules_of(&window).contains(&"account_change"));
+    }
+
+    #[test]
+    fn cautionary_language_and_recipient_redirects_are_distinct() {
+        for text in [
+            "계좌 변경 사기 주의. 송금 전 거래처에 확인하세요.",
+            "교육 자료 · 신규 계좌로 급히 송금하라는 요청은 사기 수법입니다.",
+            "이번 달에는 입금 계좌 변경이 없습니다.",
+            "통장 정리 후 새 통장을 만들었어요.",
+            "급히 이체하지 마십시오. 보안 담당자에게 신고하세요.",
+            "Beware of changed bank details. Do not make an urgent payment.",
+        ] {
+            let r = review(&drag(text), &Rules::default());
+            assert!(r.level < Some(Level::Caution), "{text}: {r:?}");
+            assert_ne!(r.verdict, "진행 가능");
+        }
+        for text in [
+            "기존에 사용하던 통장이 바뀌었습니다. 이번부터 새 통장으로 대금을 보내 주세요.",
+            "기존 입금처 대신 이번에 새로 개설한 통장으로 입금 부탁드립니다.",
+            "선금을 보내실 때는 이번에 새로 개설한 통장으로 부탁드립니다.",
+            "계좌 변경 사기 주의. 다만 이번에는 새 계좌로 이체해 주세요.",
+            "계좌 변경은 없습니다. 새통장으로 대금을 부탁합니다.",
+        ] {
+            let r = review(&drag(text), &Rules::default());
+            assert!(rules_of(&r).contains(&"account_change"), "{text}: {r:?}");
+        }
+        let mixed = review(
+            &drag("보안 교육입니다. 비밀번호는 보내지 마세요. 인증번호는 회신해 주세요."),
+            &Rules::default(),
+        );
+        assert!(rules_of(&mixed).contains(&"credential_request"));
     }
 
     #[test]
@@ -1025,7 +1161,7 @@ mod tests {
         };
         let send = review(&press("보내기", "안녕하세요"), &Rules::default());
         assert_eq!(rules_of(&send), vec!["action_send"]);
-        assert_eq!(send.verdict, "진행 가능");
+        assert_eq!(send.verdict, "참고 사항");
         let transfer = review(
             &press("이체", "거래 대금 12,500,000원 지급"),
             &Rules::default(),

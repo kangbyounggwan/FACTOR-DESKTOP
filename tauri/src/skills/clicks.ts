@@ -2,10 +2,10 @@ import { z } from "zod";
 import {
   addressOk,
   privateValue,
+  programSchema,
   roles,
   stepEventSchema,
   stepLimit,
-  targetSchema,
   type Role,
   type Step,
   type StepEvent,
@@ -41,10 +41,11 @@ const eventSchema = z.discriminatedUnion("kind", [
     // One of these outside its rule is left out. The press itself is kept.
     id: stepEventSchema.shape.id.catch(undefined),
     address: z.string().refine(pageOk).optional().catch(undefined),
+    // The program pressed in, when the whole PC is recorded.
+    program: programSchema.optional().catch(undefined),
   }),
   z.strictObject({ kind: z.literal("screen"), ageMs: age, name: text(80) }),
 ]);
-const programSchema = targetSchema.shape.program.unwrap();
 export type WatchEvent = z.infer<typeof eventSchema>;
 export type Program = z.infer<typeof programSchema>;
 // `program` owns the recorded window. It comes with the first reply of a watch.
@@ -87,6 +88,8 @@ export type Watcher = {
   resume(): Promise<boolean>;
   stop(): Promise<void>;
 };
+// A watch over every window of the PC but FACTOR's and the shell's.
+export const desktopSource = "desktop";
 // Chromium labels a captured window track `window:<HWND>:<n>`.
 export const watchable = (label: string) =>
   /^window:\d{1,20}:\d{1,20}$/.test(label);
@@ -121,6 +124,7 @@ export type Click = {
   button: "left" | "right";
   id?: string;
   address?: string;
+  program?: Program;
 };
 export type Screen = { at: number; name: string };
 const quote = (s: string) => "‘" + s + "’";
@@ -242,22 +246,38 @@ const apart = (a: number | null, b: number | null) =>
 type Row = { step: Step; click?: Click };
 const time = (row: Row) => row.step.at ?? Number.MAX_VALUE;
 // Where a recording took place: the page of its first press on one, or else
-// the program. A recording in a browser names both.
+// the program. A recording in a browser names both. One of the whole PC
+// starts in the program of its first press; each step then names its own.
 export function recorded(
   clicks: Click[],
   program?: Program,
 ): Target | undefined {
-  const address = [...clicks]
-    .sort((a, b) => a.at - b.at)
-    .find((click) => click.address)?.address;
+  const ordered = [...clicks].sort((a, b) => a.at - b.at);
+  const first = ordered.find((click) => click.program)?.program;
+  if (first) return { kind: "program", program: first };
+  const address = ordered.find((click) => click.address)?.address;
   if (address) return { kind: "browser", ...(program && { program }), address };
   return program && { kind: "program", program };
 }
 // The control of a left click, for an automation to press again. A run
 // never right-clicks, so a right click keeps none.
-function eventFor({ role, name, button, id, address }: Click) {
+function eventFor({ role, name, button, id, address, program }: Click) {
   if (button === "left")
-    return { role, name, ...(id && { id }), ...(address && { address }) };
+    return {
+      role,
+      name,
+      ...(id && { id }),
+      ...(address && { address }),
+      ...(program && { program }),
+    };
+}
+export const sameProgram = (a?: Program, b?: Program) =>
+  a?.file.toLowerCase() === b?.file.toLowerCase();
+// Over the whole PC the words of a step name its program where it changes.
+export function placed(words: string, program?: Program, before?: Program) {
+  return words && program && !sameProgram(program, before)
+    ? quote(program.name) + "에서 " + words
+    : words;
 }
 // Tidies one recording. A double click is one press, a screen change belongs
 // to the press just before it, and a press that names nothing and changes
@@ -280,6 +300,13 @@ export function organise(raw: Raw, limit = limits) {
     if (!repeated) presses.push({ ...click, moved: false });
   }
   const worded = (c: Click) => !!describe(c) || !!suggest(c);
+  // Over the whole PC the taskbar and Alt+Tab are not recorded. The screen
+  // they change is told by the next press, which is in another program.
+  const turned = (at: number) => {
+    const next = presses.find((c) => c.at > at)?.program;
+    const last = presses.filter((c) => c.at <= at).at(-1)?.program;
+    return !!next && !sameProgram(next, last);
+  };
   const found: Row[] = [];
   for (const at of [...raw.scenes].sort((a, b) => a - b)) {
     // Without a caption the press stays a blank step for the reviewer to name.
@@ -287,14 +314,18 @@ export function organise(raw: Raw, limit = limits) {
       .filter((c) => c.at <= at && at - c.at <= limit.settle)
       .at(-1);
     if (cause) cause.moved = true;
-    else found.push({ step: { action: "", reason: "", from: "scene", at } });
+    else if (!turned(at))
+      found.push({ step: { action: "", reason: "", from: "scene", at } });
   }
+  let at: Program | undefined;
   for (const click of presses)
     if (worded(click) || click.moved) {
       const event = eventFor(click);
+      const action = placed(describe(click), click.program, at);
+      at = click.program ?? at;
       found.push({
         step: {
-          action: describe(click),
+          action,
           reason: "",
           from: "click",
           at: round(click.at),

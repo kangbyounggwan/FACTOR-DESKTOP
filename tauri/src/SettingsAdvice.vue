@@ -1,34 +1,35 @@
 <script setup lang="ts">
-// 설정 › 화면 조언. Off until the user turns it on and agrees once; it
-// watches only the programs in the first list, picked from the programs
-// open now. The company domains and the wish to see every result set what
-// the rules report; 시험해 보기 runs the same rules on pasted text.
-import { computed, nextTick, onMounted, ref, useId } from "vue";
+// The local watch and the optional, user-initiated opinion have independent
+// consent. The model is scoped to this FACTOR login, separate from chat.
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
+import { claudeModels } from "./claude-models";
 import { AppWindow, Eye, Globe, RefreshCw, ScanText } from "@lucide/vue";
 import RowMenu, { type RowAction } from "./RowMenu.vue";
 import AdviceReview from "./AdviceReview.vue";
+import { providerIcons } from "./provider-icons";
 import {
   advice,
   adviceCopy,
   applyAdvice,
   beginAdvice,
   changeAdvice,
-  checkAdvice,
+  reviewSelection,
+  providerOf,
   domainsOf,
   scanApps,
   type AdviceProgram,
-  type AdviceReview as Review,
+  type AdviceResult,
 } from "./advice";
 import "./account-design.css";
 
-const props = defineProps<{ generation: number }>();
+const props = defineProps<{
+  generation: number;
+  agents?: boolean;
+}>();
+const emit = defineEmits<{ agents: [] }>();
 const id = useId();
 const root = ref<HTMLElement>();
 const config = computed(() => advice.config);
-onMounted(() => {
-  void beginAdvice(props.generation);
-  void scanApps(props.generation);
-});
 
 type Mode = "on" | "off" | "failed";
 const mode = computed<Mode>(() =>
@@ -118,19 +119,105 @@ async function saveDomains() {
   await closeDomains();
 }
 
+const model = computed(() => config.value.model);
+const provider = computed(() => providerOf(model.value));
+const usingFactor = computed(() => model.value === "factor");
+const linked = computed(() => !!props.agents && advice.claude === true);
+const available = computed(() => usingFactor.value || linked.value);
+const choices = computed(() =>
+  claudeModels.filter((m) => linked.value || m.id === model.value),
+);
+const opinion = computed(() =>
+  !available.value ? "unconnected" : config.value.opinion ? "on" : "off",
+);
+const allowing = ref(false);
+function pick(event: Event) {
+  const selected = (event.target as HTMLSelectElement).value;
+  const value =
+    selected === "factor"
+      ? "factor"
+      : choices.value.find((m) => m.id === selected && linked.value)?.id;
+  if (!value || advice.busy || value === model.value) return;
+  allowing.value = false;
+  void changeAdvice(props.generation, { model: value, opinion: false });
+}
+async function askOpinion() {
+  if (!available.value || advice.busy) return;
+  allowing.value = true;
+  await nextTick();
+  find("advice-opinion-cancel")?.focus();
+}
+async function setOpinion(on: boolean | null) {
+  if (on && (!allowing.value || !available.value)) return;
+  allowing.value = false;
+  if (on !== null) await changeAdvice(props.generation, { opinion: on });
+  await nextTick();
+  find("advice-opinion-toggle")?.focus();
+}
+
 const trial = ref("");
-const result = ref<Review | null>(null);
-const checking = ref(false);
-async function check() {
-  if (!trial.value.trim() || checking.value) return;
-  checking.value = true;
-  result.value = await checkAdvice(props.generation, trial.value);
-  checking.value = false;
+const result = ref<AdviceResult | null>(null);
+const checking = ref<"model" | "local" | null>(null);
+const composing = ref(false);
+let serial = 0;
+function invalidate() {
+  ++serial;
+  checking.value = null;
+  result.value = null;
+}
+watch(
+  [trial, model, () => config.value.domains, () => config.value.opinion],
+  invalidate,
+  { flush: "sync" },
+);
+watch([model, available], () => {
+  allowing.value = false;
+});
+watch(
+  () => props.generation,
+  async (generation) => {
+    invalidate();
+    asking.value =
+      allowing.value =
+      editing.value =
+      composing.value =
+      bad.value =
+        false;
+    trial.value = typed.value = "";
+    await beginAdvice(generation);
+    if (generation === props.generation) void scanApps(generation);
+  },
+  { immediate: true },
+);
+onBeforeUnmount(invalidate);
+async function check(withModel = false) {
+  if (
+    !trial.value.trim() ||
+    checking.value ||
+    composing.value ||
+    (withModel && (opinion.value !== "on" || advice.busy))
+  )
+    return;
+  const mine = ++serial;
+  checking.value = withModel ? "model" : "local";
+  result.value = null;
+  const received = await reviewSelection(
+    props.generation,
+    trial.value,
+    withModel ? model.value : undefined,
+    () => mine === serial,
+  );
+  if (mine !== serial) return;
+  result.value = received;
+  checking.value = null;
 }
 </script>
 <template>
   <div ref="root" class="advice" data-testid="advice-settings">
-    <p class="lead">{{ adviceCopy.lead }}</p>
+    <slot name="live" />
+    <p class="lead" data-testid="advice-lead">
+      {{ adviceCopy.lead(opinion === "on") }}
+    </p>
 
     <section class="part" :aria-labelledby="id + '-mode'">
       <header class="part-head">
@@ -140,7 +227,7 @@ async function check() {
         <li class="row" data-testid="advice-mode" :data-state="mode">
           <span class="mark" aria-hidden="true"><ScanText :size="18" /></span>
           <div class="about">
-            <h4>{{ adviceCopy.title }}</h4>
+            <h4>PC에서 글 검토</h4>
             <p class="meta">
               <span
                 class="account-status"
@@ -187,11 +274,11 @@ async function check() {
             v-if="asking"
             class="below confirm"
             role="group"
-            :aria-label="adviceCopy.consent"
+            :aria-label="adviceCopy.consent(opinion === 'on')"
             data-testid="advice-consent"
             @keydown.esc.stop.prevent="answer(false)"
           >
-            <p>{{ adviceCopy.consent }}</p>
+            <p>{{ adviceCopy.consent(opinion === "on") }}</p>
             <button
               type="button"
               class="account-tonal"
@@ -217,6 +304,116 @@ async function check() {
           >
             {{ advice.error }}
           </p>
+        </li>
+      </ul>
+    </section>
+    <section class="part" :aria-labelledby="id + '-model'">
+      <header class="part-head">
+        <h3 :id="id + '-model'">선택한 글의 모델 검토</h3>
+      </header>
+      <ul class="card">
+        <li class="row" data-testid="advice-reviewer">
+          <span class="mark" aria-hidden="true"
+            ><img
+              class="brand"
+              :src="usingFactor ? providerIcons.factor : providerIcons.claude"
+              alt=""
+          /></span>
+          <div class="about">
+            <h4>
+              <label :for="id + '-reviewer'">검토 모델</label>
+            </h4>
+            <select
+              :id="id + '-reviewer'"
+              class="reviewer"
+              :value="model"
+              data-testid="advice-model"
+              :disabled="advice.busy"
+              @change="pick"
+            >
+              <option value="factor">FACTOR · 공통 Claude</option>
+              <option
+                v-for="m in choices"
+                :key="m.id"
+                :value="m.id"
+                :disabled="!linked"
+              >
+                Claude Code · {{ m.label }}{{ linked ? "" : " (연결 필요)" }}
+              </option>
+            </select>
+          </div>
+          <div v-if="agents && advice.claude === false" class="actions">
+            <button
+              type="button"
+              class="refresh"
+              data-testid="advice-opinion-connect"
+              @click="emit('agents')"
+            >
+              {{ adviceCopy.opinionConnect }}
+            </button>
+          </div>
+        </li>
+        <li class="row" data-testid="advice-opinion-row" :data-state="opinion">
+          <span class="mark" aria-hidden="true"><ScanText :size="18" /></span>
+          <div class="about">
+            <h4>{{ adviceCopy.opinion }}</h4>
+            <p class="meta">
+              <span
+                class="account-status"
+                :data-state="opinion === 'on' ? 'connected' : 'idle'"
+                data-testid="advice-opinion-state"
+                >{{
+                  opinion === "unconnected"
+                    ? adviceCopy.opinionNeeds
+                    : adviceCopy.state[opinion]
+                }}</span
+              >
+              <span class="summary">{{
+                opinion === "unconnected"
+                  ? adviceCopy.opinionNeedsAbout
+                  : adviceCopy.opinionAbout
+              }}</span>
+            </p>
+          </div>
+          <div v-if="!allowing" class="actions">
+            <button
+              v-if="available || config.opinion"
+              type="button"
+              class="account-tonal"
+              data-testid="advice-opinion-toggle"
+              :aria-pressed="config.opinion"
+              :disabled="advice.busy"
+              @click="config.opinion ? setOpinion(false) : askOpinion()"
+            >
+              {{ config.opinion ? adviceCopy.turnOff : adviceCopy.turnOn }}
+            </button>
+          </div>
+          <div
+            v-if="allowing"
+            class="below confirm"
+            role="group"
+            :aria-label="adviceCopy.opinionConsent(model)"
+            data-testid="advice-opinion-consent"
+            @keydown.esc.stop.prevent="setOpinion(null)"
+          >
+            <p>{{ adviceCopy.opinionConsent(model) }}</p>
+            <button
+              type="button"
+              class="account-tonal"
+              data-testid="advice-opinion-cancel"
+              @click="setOpinion(null)"
+            >
+              {{ adviceCopy.cancel }}
+            </button>
+            <button
+              type="button"
+              class="account-primary"
+              data-testid="advice-opinion-ok"
+              @click="setOpinion(true)"
+            >
+              {{ adviceCopy.turnOn }}
+            </button>
+          </div>
         </li>
       </ul>
     </section>
@@ -453,24 +650,53 @@ async function check() {
         <textarea
           :id="id + '-text'"
           v-model="trial"
+          @input="invalidate"
+          @compositionstart="
+            composing = true;
+            invalidate();
+          "
+          @compositionend="composing = false"
           rows="4"
           maxlength="8000"
           spellcheck="false"
           :placeholder="adviceCopy.trialPlaceholder"
           data-testid="advice-trial-input"
         ></textarea>
+        <p v-if="opinion === 'on'" class="help">
+          모델 검토는 {{ provider }}에 이 글만 전송합니다. 2,000자 이내로
+          입력하고 개인정보를 빼 주세요.
+        </p>
         <div class="trial-actions">
           <button
             type="button"
-            class="account-primary"
+            :class="opinion === 'on' ? 'account-tonal' : 'account-primary'"
             data-testid="advice-check"
-            :disabled="!trial.trim() || checking"
-            @click="check"
+            :disabled="!trial.trim() || !!checking || composing"
+            @click="check()"
           >
-            {{ checking ? adviceCopy.checking : adviceCopy.check }}
+            {{ checking === "local" ? adviceCopy.checking : adviceCopy.check }}
+          </button>
+          <button
+            v-if="opinion === 'on'"
+            type="button"
+            class="account-primary"
+            data-testid="advice-check-model"
+            :disabled="!trial.trim() || !!checking || composing || advice.busy"
+            @click="check(true)"
+          >
+            {{
+              checking === "model"
+                ? provider + " 검토 중"
+                : provider + "에 검토 요청"
+            }}
           </button>
         </div>
-        <AdviceReview v-if="result" :review="result" />
+        <div v-if="checking || result" role="status" :aria-busy="!!checking">
+          <p v-if="checking" class="help">
+            {{ checking === "model" ? provider : "이 PC" }}에서 검토 중입니다.
+          </p>
+          <AdviceReview v-else-if="result" v-bind="result" />
+        </div>
       </div>
     </section>
   </div>
@@ -573,6 +799,10 @@ h3 {
   border-radius: 9px;
   background: #fff;
   color: #43464d;
+}
+.mark .brand {
+  width: 18px;
+  height: 18px;
 }
 .about {
   min-width: 0;
@@ -695,6 +925,7 @@ h4 {
 }
 .trial {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 16px 20px;
 }
@@ -711,14 +942,45 @@ h4 {
   line-height: 1.6;
   resize: vertical;
 }
+.about h4 label {
+  font: inherit;
+  color: inherit;
+}
+.reviewer {
+  display: block;
+  width: min(100%, 260px);
+  min-width: 0;
+  margin: 8px 0;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #d5d7dc;
+  background: #fff;
+  color: #25262a;
+  font: inherit;
+  font-size: 13.5px;
+}
+.reviewer:focus-visible {
+  outline: 2px solid var(--account-blue);
+  outline-offset: 1px;
+}
+.row[data-testid="advice-opinion-row"] .actions {
+  flex-wrap: wrap;
+  max-width: 154px;
+}
 .trial-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-end;
 }
 @container advice-rows (max-width: 440px) {
   .row {
     grid-template-columns: 36px minmax(0, 1fr);
     padding-inline: 16px;
+  }
+  .row[data-testid="advice-opinion-row"] .actions {
+    max-width: none;
+    justify-content: flex-start;
   }
   .actions {
     grid-column: 2;

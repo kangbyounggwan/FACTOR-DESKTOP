@@ -19,7 +19,13 @@ import {
   type StepEvent,
   type Target,
 } from "./model";
-import { eventOf, shown } from "./clicks";
+import { eventOf, sameProgram, shown } from "./clicks";
+import {
+  conditionSchema,
+  fieldSchema,
+  resolve,
+  type Condition,
+} from "./conditions";
 
 // A saved skill is replayed click by click, in the FACTOR browser or in a
 // program on this PC. Only a press on a named button, link, menu, tab, check
@@ -102,6 +108,9 @@ export const lookupEnds = [
   "검색",
   "함",
 ];
+// The last word of a button or link that runs a search bar. Right before it
+// is pressed, a run puts its conditions into the bar.
+export const seekWords = ["검색", "조회", "찾기", "search", "find"];
 // English words that read as a lookup as the whole last word of a name,
 // such as Payment history. English puts a verb first: a name with a risky
 // word that is no part of a longer word, such as Submit report or Order
@@ -398,16 +407,24 @@ export type Form = {
   time: string;
 };
 export function formOf(skill: Skill, now: Date): Form {
+  const address =
+    skill.target?.address ??
+    skill.steps.map((step) => eventOf(step)?.address).find(Boolean) ??
+    "";
+  const programs = programsOf(skill);
+  // A recording of the whole PC that kept to the pages of one browser runs
+  // like one of that window.
+  const pages =
+    programs.length === 1 &&
+    !!address &&
+    skill.steps.some((step) => eventOf(step)?.program);
   return {
     name: skill.name,
     where:
-      skill.target?.kind === "program" && skill.target.program
+      skill.target?.kind === "program" && programs.length && !pages
         ? "program"
         : "browser",
-    address:
-      skill.target?.address ??
-      skill.steps.map((step) => eventOf(step)?.address).find(Boolean) ??
-      "",
+    address,
     signIn: false,
     repeat: "manual",
     start: shift(dayOf(now), 1),
@@ -418,7 +435,17 @@ export function formOf(skill: Skill, now: Date): Form {
 export function targetOf(skill: Skill, form: Form): Target {
   return form.where === "browser"
     ? { kind: "browser", address: form.address.trim() }
-    : { kind: "program", program: skill.target?.program };
+    : { kind: "program", program: programsOf(skill)[0] };
+}
+/** The programs a skill works in, each once. A recording of the whole PC
+ * names them by step, so a step the reviewer left out takes its program
+ * along; one of a window names the program of that window. */
+export function programsOf(skill: Pick<Skill, "target" | "steps">) {
+  const named = skill.steps.flatMap((step) => eventOf(step)?.program ?? []);
+  const all = named.length ? named : [skill.target?.program ?? []].flat();
+  return all.filter(
+    (program, i) => all.findIndex((one) => sameProgram(one, program)) === i,
+  );
 }
 const hostOf = (address = "") =>
   URL.canParse(address) ? new URL(address).host : "";
@@ -506,14 +533,23 @@ export type Run = {
   signIn: boolean;
   target: Target;
   steps: { label: string; event?: StepEvent }[];
+  // What the search bars on the way are set to: the automation's own, or
+  // what a message in its conversation asked for.
+  conditions?: Condition[];
 };
-export function runOf(a: Automation, skill: Skill, scheduled: boolean): Run {
+export function runOf(
+  a: Automation,
+  skill: Skill,
+  scheduled: boolean,
+  conditions: Condition[] = resolve(a.conditions ?? [], new Date()),
+): Run {
   return {
     id: a.id,
     skillId: a.skillId,
     name: a.name,
     scheduled,
     signIn: a.signIn === true,
+    ...(conditions.length ? { conditions: copy(conditions) } : {}),
     target: copy(a.target),
     steps: skill.steps.map((step) => {
       const event = eventOf(step);
@@ -671,6 +707,8 @@ const pageSchema = z.object({
   title: z.string(),
   address: z.string(),
   headings: z.array(z.string()),
+  // The page's search bar, by the names of its fields.
+  fields: z.array(fieldSchema).optional(),
   tables: z.array(
     z.object({
       caption: z.string(),
@@ -692,6 +730,8 @@ const resultSchema = z.object({
   sent: z.number().int().min(0),
   // Steps whose press went out without a sign of what it did.
   unsure: z.array(z.number().int().min(0)),
+  // For each condition of the run, whether a search bar took it.
+  met: z.array(z.boolean()).optional(),
 });
 export type Result = z.infer<typeof resultSchema>;
 // How the sign-in information file on this PC stands. Names and places
@@ -1189,8 +1229,13 @@ export function questionText(
       return "페이지 확인 창 · " + q.text;
     case "program":
       return (
-        quote(run?.target.program?.name || q.name || "PC 프로그램") +
-        " 창 찾지 못함 · 프로그램을 연 뒤 다시 찾기"
+        // A step of a recording of the whole PC names its own program.
+        quote(
+          (q.step !== null && q.name) ||
+            run?.target.program?.name ||
+            q.name ||
+            "PC 프로그램",
+        ) + " 창 찾지 못함 · 프로그램을 연 뒤 다시 찾기"
       );
     case "hidden":
       return "대상이 다른 창 · 팝업에 가려짐 · 가린 창을 닫은 뒤 다시 찾기";
@@ -1230,6 +1275,7 @@ export const details: Record<string, Said> = {
   timeout: ["시간 초과"],
   gone: ["대상 사라짐"],
   opened: ["실행 위치 열림"],
+  switched: ["프로그램 창 전환"],
   "signed-in": ["자동 로그인 완료"],
   dialog: ["페이지 알림 자동 닫음"],
   download: ["파일 다운로드 받지 않음"],
@@ -1244,6 +1290,11 @@ export const details: Record<string, Said> = {
   internal: ["실행 오류", "앱 재시작 후 다시 실행"],
   // A page the run went to read and could not.
   unread: ["화면 읽지 못함"],
+  // Search conditions: put into a search bar, searched by them on a page
+  // whose recording only opened it, or taken by no page.
+  filled: ["검색 조건 입력"],
+  searched: ["검색 조건으로 다시 조회"],
+  unmet: ["화면에 없는 검색 조건", "조건 확인 뒤 다시 실행"],
 };
 const detailOf = (code: string) =>
   Object.hasOwn(details, code) ? details[code] : undefined;
@@ -1432,6 +1483,12 @@ const headSchema = z.object({
   counts: countsSchema,
   // The app closed while it ran: what its last step did is unknown.
   interrupted: z.boolean(),
+  // What it looked for, each with whether a search bar took it.
+  conditions: z
+    .array(z.intersection(conditionSchema, z.object({ met: z.boolean() })))
+    .optional(),
+  // Questions and answers kept under it.
+  talk: z.number().int().min(0).optional(),
 });
 export type Head = z.infer<typeof headSchema>;
 const askedSchema = z.object({
@@ -1454,15 +1511,31 @@ const sessionSchema = headSchema.extend({
 });
 export type Session = z.infer<typeof sessionSchema>;
 // The journal keeps the latest records of a login, at most this many.
-export const sessionsMost = 20;
+export const sessionsMost = 60;
 const listSchema = z.object({
   sessions: z.array(headSchema).max(sessionsMost),
 });
 const readSchema = z.object({ session: sessionSchema });
 export const sessionList = (raw: unknown) => listSchema.safeParse(raw).data;
 export const sessionRead = (raw: unknown) => readSchema.safeParse(raw).data;
+// A question and its answer in the conversation of an automation, kept
+// under the run it followed.
+export const talkSchema = z.strictObject({
+  id: z.string(),
+  at: z.number(),
+  question: z.string(),
+  answer: z.string(),
+  by: z.string(),
+});
+export type Talk = z.infer<typeof talkSchema>;
+const talksSchema = z.object({
+  talk: z.record(z.string(), z.array(talkSchema)),
+});
 export type SessionRequest =
-  { kind: "list" } | { kind: "read" | "remove"; id: string };
+  | { kind: "list" }
+  | { kind: "read" | "remove"; id: string }
+  | { kind: "talk" | "erase"; automation: string }
+  | { kind: "say"; id: string; said: Talk };
 export type SessionIO = (request: SessionRequest) => Promise<unknown>;
 
 // The list for the recent conversations and the record on show. Requests
@@ -1507,11 +1580,43 @@ export function useSessions(io: SessionIO) {
     if (state.open?.id === id) state.open = undefined;
     return true;
   }
+  // A record for a conversation, which may show several at once: the one
+  // on show stays as it is.
+  async function load(id: string) {
+    const reply = await send({ kind: "read", id }, sessionRead);
+    return alive && reply?.session.id === id ? reply.session : undefined;
+  }
+  // What was said under each run of an automation, by run.
+  async function talk(automation: string) {
+    const reply = await send(
+      { kind: "talk", automation },
+      (raw) => talksSchema.safeParse(raw).data,
+    );
+    return alive ? reply?.talk : undefined;
+  }
+  async function say(id: string, said: Talk) {
+    const reply = await send({ kind: "say", id, said }, (raw) =>
+      raw && typeof raw === "object" ? true : undefined,
+    );
+    return alive && !!reply;
+  }
+  // Every run of an automation that is over, with what was said under it.
+  async function erase(automation: string) {
+    const reply = await send({ kind: "erase", automation }, sessionList);
+    if (!alive || !reply) return false;
+    state.list = reply.sessions;
+    if (state.open?.automationId === automation) state.open = undefined;
+    return true;
+  }
   return {
     state,
     list,
     read,
     remove,
+    load,
+    talk,
+    say,
+    erase,
     dispose() {
       alive = false;
     },

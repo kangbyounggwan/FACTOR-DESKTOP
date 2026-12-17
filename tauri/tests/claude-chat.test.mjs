@@ -68,6 +68,7 @@ class Channel {
 }
 function agentModule(invoke) {
   return moduleFor("agent-link", {
+    "./claude-models": moduleFor("claude-models"),
     "@tauri-apps/api/core": { Channel, invoke },
     vue,
     "./tool-activity.mjs": activity,
@@ -320,7 +321,7 @@ function fakeClaude() {
     },
   };
 }
-function harnessWith(t, claude) {
+function harnessWith(t, claude, extra = {}) {
   const tasks = new Map();
   const calls = [];
   const profile = vue.ref({
@@ -384,6 +385,7 @@ function harnessWith(t, claude) {
       {
         claude,
         factor,
+        ...extra,
       },
     ),
   );
@@ -401,6 +403,71 @@ function harnessWith(t, claude) {
     },
   };
 }
+
+test("Automation reruns can only share their own result and stay out of company routing", async (t) => {
+  const fake = fakeClaude();
+  const reads = [];
+  let session = "1111111111111111";
+  const latest = "2222222222222222";
+  const threads = [];
+  const { h } = harnessWith(t, fake.client, {
+    company: { plan: (q) => void reads.push(q) },
+    runs: {
+      threads: () => threads,
+      take: (q) =>
+        q.startsWith("다시")
+          ? { kind: "run", conditions: [], rest: "요약해줘" }
+          : undefined,
+      start: async (turn) => {
+        turn.run = { automation: "demo", scheduled: false, session: latest };
+        return "";
+      },
+      ended: async () => {},
+      share: (thread) => (thread.share === false ? undefined : session),
+      said: () => {},
+    },
+  });
+  h.open({
+    id: crypto.randomUUID(),
+    automation: "demo",
+    title: "조건별 조회",
+    target: "claude",
+    draft: "",
+    turns: [],
+  });
+  await h.send("다시 실행하고 요약해줘");
+  assert.equal(h.active.phase, "failed");
+  assert.match(h.active.answer, /이번 실행 결과/);
+  assert.equal(fake.asked.length, 0);
+
+  session = latest;
+  await h.send("다시 실행하고 요약해줘");
+  assert.equal(h.active.share, latest);
+  assert.equal(h.active.phase, "done");
+  h.current.share = false;
+  await h.send("다시 실행하고 요약해줘");
+  assert.equal(h.active.share, undefined);
+  assert.equal(fake.asked.length, 2);
+  h.changeTarget("factor");
+  await h.send("우리 공장 생산현황 확인해");
+  assert.equal(h.active.askAccount, true);
+  assert.deepEqual(reads, []);
+  assert.equal(fake.asked.length, 2);
+  assert.equal(h.current.title, "조건별 조회");
+  const previous = h.current;
+  threads.push(previous);
+  h.changeTarget("company");
+  previous.draft = "회사 질문 초안";
+  previous.turns.push({ id: "company", enterprise: "company" });
+  h.newChat();
+  h.forgetCompany("company");
+  assert.equal(previous.target, "factor");
+  assert.equal(previous.draft, "");
+  assert.equal(previous.savedDrafts.company, undefined);
+  assert.equal(previous.turns.some((turn) => turn.id === "company"), false);
+  assert.equal(previous.turns.filter((turn) => !!turn.run).length, 3);
+  assert.equal(previous.title, "조건별 조회");
+});
 
 test("Claude picked: one send, one streamed answer from the user's own account", async (t) => {
   const fake = fakeClaude();

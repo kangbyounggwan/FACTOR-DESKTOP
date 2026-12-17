@@ -1,8 +1,9 @@
 //! Click labels for a work recording. Between `start` and `stop` a low-level
-//! mouse hook reports where a button went down in the one window being
-//! recorded, and UI Automation names the control under that point, gives its
-//! automation id and, for a control on a web page, the address of that page.
-//! Each watch also says which program owns the window. Typed values,
+//! mouse hook reports where a button went down, and UI Automation names the
+//! control under that point, gives its automation id and, for a control on a
+//! web page, the address of that page. A watch covers the one window being
+//! recorded and says which program owns it, or the whole PC: every window of
+//! the other programs but the shell's, each press with its program. Typed values,
 //! keystrokes, selections and the clipboard are never read. Nothing is
 //! written to disk and undrained events die with the watcher. The watcher
 //! ends itself when its window closes, its time is used up, nobody drains it
@@ -15,7 +16,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ffi::c_void,
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
@@ -54,12 +55,12 @@ use windows::Win32::{
             UIA_ValuePatternId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
         },
         WindowsAndMessaging::{
-            CallNextHookEx, GetAncestor, GetWindow, GetWindowLongPtrW, GetWindowRect,
-            GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
-            MsgWaitForMultipleObjectsEx, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-            WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, HC_ACTION, MSG,
-            MSLLHOOKSTRUCT, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WH_MOUSE_LL,
-            WM_LBUTTONDOWN, WM_RBUTTONDOWN, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
+            CallNextHookEx, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow,
+            GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
+            IsWindowVisible, MsgWaitForMultipleObjectsEx, PeekMessageW, SetWindowsHookExW,
+            UnhookWindowsHookEx, WindowFromPoint, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+            HC_ACTION, MSG, MSLLHOOKSTRUCT, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+            WH_MOUSE_LL, WM_LBUTTONDOWN, WM_RBUTTONDOWN, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW,
             WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
         },
     },
@@ -126,6 +127,9 @@ pub enum Event {
         id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         address: Option<String>,
+        /// The program pressed in, when the whole PC is watched.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        program: Option<Program>,
     },
     Screen {
         age_ms: u64,
@@ -347,6 +351,7 @@ enum Seen {
         found: Label,
         place: Option<(f64, f64)>,
         right: bool,
+        program: Option<Program>,
     },
     Screen(String),
 }
@@ -369,6 +374,7 @@ impl Buffer {
                         found,
                         place,
                         right,
+                        program,
                     } => Event::Click {
                         age_ms,
                         role: found.role,
@@ -379,6 +385,7 @@ impl Buffer {
                         button: if right { "right" } else { "left" },
                         id: found.id,
                         address: found.address,
+                        program,
                     },
                     Seen::Screen(name) => Event::Screen { age_ms, name },
                 }
@@ -387,13 +394,23 @@ impl Buffer {
     }
 }
 
-/// The recorded window and the UI thread that made it.
+/// The source of a watch over the whole PC.
+const DESKTOP: &str = "desktop";
+/// The recorded window and the UI thread that made it, or the whole PC,
+/// which has neither.
 #[derive(Clone, Copy)]
 struct Scope {
     window: isize,
     thread: u32,
 }
 impl Scope {
+    const WHOLE: Self = Self {
+        window: 0,
+        thread: 0,
+    };
+    fn whole(self) -> bool {
+        self.window == 0
+    }
     fn hwnd(self) -> HWND {
         HWND(self.window as *mut c_void)
     }
@@ -777,8 +794,12 @@ impl Lens {
     }
 }
 
-/// An existing, visible top-level window of another process.
+/// An existing, visible top-level window of another process, or the whole
+/// PC.
 fn target(source: &str) -> Option<Scope> {
+    if source == DESKTOP {
+        return Some(Scope::WHOLE);
+    }
     let id = handle(source)?;
     let window = HWND(id as *mut c_void);
     let mut process = 0u32;
@@ -876,6 +897,67 @@ fn under(scope: Scope, pt: POINT) -> Option<Under> {
 }
 fn inside(scope: Scope, pt: POINT) -> bool {
     under(scope, pt).is_some_and(belongs)
+}
+/// Whether a window is the shell's: the taskbar, the desktop, the start
+/// menu, search and notifications, the task view and the Alt+Tab list. A
+/// press there changes the program, which the next press tells by itself.
+fn shell(class: &str) -> bool {
+    matches!(
+        class,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "Progman"
+            | "WorkerW"
+            | "Windows.UI.Core.CoreWindow"
+            | "XamlExplorerHostIslandWindow"
+            | "MultitaskingViewFrame"
+            | "ForegroundStaging"
+            | "TaskListThumbnailWnd"
+            | "TaskSwitcherWnd"
+    )
+}
+fn class_of(window: HWND) -> String {
+    let mut text = [0u16; 256];
+    // SAFETY: the buffer length is passed with the slice.
+    let length = unsafe { GetClassNameW(window, &mut text) };
+    String::from_utf16_lossy(&text[..length.clamp(0, 256) as usize])
+}
+/// Whether a top-level window is another program's and not the shell's.
+fn foreign(root: HWND) -> bool {
+    let mut process = 0u32;
+    // SAFETY: handle queries only; stale handles give zero.
+    let own = unsafe {
+        GetWindowThreadProcessId(root, Some(&mut process));
+        GetCurrentProcessId()
+    };
+    !root.is_invalid() && process != 0 && process != own && !shell(&class_of(root))
+}
+/// The programs of the windows pressed in so far: the version resource of an
+/// executable is read once and not with every press.
+#[derive(Default)]
+struct Owners(HashMap<isize, Option<Program>>);
+impl Owners {
+    /// The top-level window a point is in and its program, when the whole PC
+    /// is watched. Windows a browser engine opens by itself, such as the bar
+    /// that says a screen is shared, belong to no program of the user's.
+    fn pressed(&mut self, pt: POINT) -> Option<(HWND, Program)> {
+        // SAFETY: handle queries only. Null and stale handles give null.
+        let root = unsafe { GetAncestor(WindowFromPoint(pt), GA_ROOT) };
+        if !foreign(root) {
+            return None;
+        }
+        if self.0.len() >= 256 {
+            self.0.clear();
+        }
+        let program = self
+            .0
+            .entry(root.0 as isize)
+            .or_insert_with(|| owner(root))
+            .clone()?;
+        (!program.file.eq_ignore_ascii_case("msedgewebview2.exe")).then_some((root, program))
+    }
 }
 fn place(window: HWND, pt: POINT) -> Option<(f64, f64)> {
     let mut frame = RECT::default();
@@ -1001,6 +1083,7 @@ fn resolve(
         let window = shared.scope.hwnd();
         let lens = if com { Lens::open(window) } else { None };
         let (mut shown, mut polled) = (String::new(), None::<Instant>);
+        let mut owners = Owners::default();
         let (mut watched, mut last) = (Duration::ZERO, Instant::now());
         while shared.open() {
             let now = Instant::now();
@@ -1015,7 +1098,7 @@ fn resolve(
                 polled = Some(now);
             }
             // SAFETY: handle query only.
-            let gone = !unsafe { IsWindow(Some(window)) }.as_bool();
+            let gone = !shared.scope.whole() && !unsafe { IsWindow(Some(window)) }.as_bool();
             let spent = watched > term(carried);
             match ending(gone, spent, shared.silent(now), !tick || live()) {
                 Some(Ending::Keep) => shared.close(),
@@ -1026,7 +1109,24 @@ fn resolve(
                 break;
             }
             if tick && !paused {
-                let name = unheld(&guard, title(&caption(window)));
+                let name = if shared.scope.whole() {
+                    // The window in front, of any program but FACTOR and the
+                    // shell; another one keeps the last title.
+                    // SAFETY: handle query only.
+                    let front = unsafe { GetForegroundWindow() };
+                    let name = if foreign(front) {
+                        unheld(&guard, title(&caption(front)))
+                    } else {
+                        String::new()
+                    };
+                    if name.is_empty() {
+                        shown.clone()
+                    } else {
+                        name
+                    }
+                } else {
+                    unheld(&guard, title(&caption(window)))
+                };
                 if name != shown {
                     shown.clone_from(&name);
                     shared.push(now, Seen::Screen(name));
@@ -1038,15 +1138,32 @@ fn resolve(
                         x: press.x,
                         y: press.y,
                     };
-                    if inside(shared.scope, pt) {
+                    let hit = if shared.scope.whole() {
+                        owners
+                            .pressed(pt)
+                            .map(|(root, program)| (root, Some(program)))
+                    } else {
+                        inside(shared.scope, pt).then_some((window, None))
+                    };
+                    if let Some((root, program)) = hit {
+                        // The window pressed in names the screen before the
+                        // press, also when it was behind another one.
+                        if program.is_some() {
+                            let name = unheld(&guard, title(&caption(root)));
+                            if !name.is_empty() && name != shown {
+                                shown.clone_from(&name);
+                                shared.push(press.at, Seen::Screen(name));
+                            }
+                        }
                         let found = lens.as_ref().map_or_else(
                             || outcome(UIA_CONTROLTYPE_ID(0), false, ""),
                             |lens| lens.read(pt),
                         );
                         let seen = Seen::Click {
                             found: found.cleared(&guard),
-                            place: place(window, pt),
+                            place: place(root, pt),
                             right: press.right,
+                            program,
                         };
                         shared.push(press.at, seen);
                     }
@@ -1105,7 +1222,11 @@ impl Watch {
             presses,
             hook: Some(hook),
             names: Some(names),
-            program: owner(scope.hwnd()),
+            program: if scope.whole() {
+                None
+            } else {
+                owner(scope.hwnd())
+            },
         })
     }
     /// No hook stays installed while paused.
@@ -1262,6 +1383,59 @@ mod tests {
             names: None,
             program: None,
         }
+    }
+
+    #[test]
+    fn the_whole_pc_is_watched_without_the_shell_and_each_press_names_its_program() {
+        assert!(target(DESKTOP).is_some_and(Scope::whole));
+        assert!(!Scope {
+            window: 1,
+            thread: 1
+        }
+        .whole());
+        for class in [
+            "Shell_TrayWnd",
+            "Progman",
+            "WorkerW",
+            "Windows.UI.Core.CoreWindow",
+            "XamlExplorerHostIslandWindow",
+        ] {
+            assert!(shell(class), "{class}");
+        }
+        for class in [
+            "XLMAIN",
+            "Chrome_WidgetWin_1",
+            "ApplicationFrameWindow",
+            "CabinetWClass",
+            "rctrl_renwnd32",
+            "#32768",
+        ] {
+            assert!(!shell(class), "{class}");
+        }
+        let at = Instant::now();
+        let mut buffer = Buffer::default();
+        let press = |program: Option<Program>| Seen::Click {
+            found: outcome(UIA_ButtonControlTypeId, false, "저장"),
+            place: None,
+            right: false,
+            program,
+        };
+        buffer.push(
+            at,
+            press(program("C:\\Office\\EXCEL.EXE", "Microsoft Excel")),
+        );
+        buffer.push(at, press(None));
+        let events: Vec<_> = buffer
+            .drain(at)
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap())
+            .collect();
+        assert_eq!(
+            events[0]["program"],
+            serde_json::json!({"file": "EXCEL.EXE", "name": "Microsoft Excel"})
+        );
+        // A watch of one window tells its program once, not with each press.
+        assert!(events[1].get("program").is_none());
     }
 
     #[test]
@@ -1630,6 +1804,7 @@ mod tests {
                 found: outcome(UIA_ButtonControlTypeId, false, "조회"),
                 place: Some((0.25, 0.5)),
                 right: true,
+                program: None,
             },
         );
         let events = buffer.drain(start + Duration::from_millis(1500));
@@ -1902,6 +2077,7 @@ mod tests {
                     found,
                     place: None,
                     right: false,
+                    program: None,
                 },
             );
             watch.shared.close();
@@ -2199,6 +2375,7 @@ mod tests {
                 found,
                 place: Some((0.25, 0.5)),
                 right: false,
+                program: None,
             },
         );
         let mut desk = Desk {

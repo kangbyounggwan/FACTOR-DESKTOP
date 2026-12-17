@@ -9,7 +9,8 @@ import { buildSync } from "esbuild";
 const require = createRequire(import.meta.url);
 const compiled = buildSync({
   stdin: {
-    contents: 'export * from "./src/skills/runInsight";',
+    contents:
+      'export * from "./src/skills/runInsight";\nexport { sessionsMost } from "./src/skills/automation";',
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -37,6 +38,7 @@ const {
   headline,
   numberOf,
   previousOf,
+  sessionsMost,
   readPrevious,
   readText,
   rowChanges,
@@ -193,7 +195,7 @@ test("지난 실행은 저널에서 최근 것부터 열고, 보던 기록을 �
   assert.deepEqual(reads, []);
   // A journal as full as it keeps may have let the earlier runs go: no first
   // run is claimed, and nothing is compared.
-  const others = Array.from({ length: 19 }, (_, i) =>
+  const others = Array.from({ length: sessionsMost - 1 }, (_, i) =>
     head({ id: "r-o" + i, automationId: "a-other", started: at(16, i) }),
   );
   assert.equal(
@@ -1058,5 +1060,101 @@ test("화면 문구는 표와 제목에 있는 줄을 뺀다", () => {
       }),
     ),
     ["전체 1건", "조회 기간 12월"],
+  );
+});
+
+test("특이점: 교대별 합계, 두드러진 불량률, 생산 없음, 비가동을 열 이름으로 찾는다", () => {
+  const { remarks } = module.exports;
+  // The monthly production of the user's MES as its screen showed it.
+  const monthly = {
+    caption: "",
+    head: [
+      "순번",
+      "설비명",
+      "가동시간",
+      "비가동시간",
+      "생산수량",
+      "불량수량",
+      "불량률 (PPM)",
+    ],
+    rows: [
+      ["1", "CT-01 [CNC 선반]", "0.00", "8.50", "13,478", "43", "3,190"],
+      ["2", "DNC-01", "0.00", "0.00", "23,019", "49", "2,129"],
+      ["3", "DS-06", "0.00", "0.00", "13,852", "26", "1,877"],
+      ["4", "DS-05", "0.00", "0.00", "13,468", "25", "1,856"],
+      ["5", "CT-06", "0.00", "0.00", "11,845", "13", "1,098"],
+      ["6", "DNC-03", "0.00", "0.00", "5,580", "5", "896"],
+      ["7", "DNC-02", "0.00", "0.00", "31,570", "16", "507"],
+      ["8", "CT-04", "0.00", "0.00", "0", "0", "0"],
+      ["9", "DS-01", "0.00", "0.00", "0", "0", "0"],
+      ["합계", "", "", "8.50", "112,812", "177", ""],
+    ],
+    more: 0,
+  };
+  assert.deepEqual(remarks(monthly), [
+    {
+      kind: "defect",
+      text: "불량률 높음 · CT-01 3,190 PPM(43/13,478) · 전체 1,569 PPM",
+    },
+    { kind: "idle", text: "생산 없음 2건 · CT-04 · DS-01" },
+    { kind: "down", text: "비가동 1건 · CT-01 8.50" },
+  ]);
+  // A column of shifts sums each.
+  const shifts = {
+    caption: "",
+    head: ["작업자", "교대", "생산수량", "불량수량"],
+    rows: [
+      ["박가상", "주간", "520", "2"],
+      ["박가상", "야간", "208", "0"],
+      ["김가상", "주간", "480", "5"],
+    ],
+    more: 0,
+  };
+  assert.deepEqual(remarks(shifts)[0], {
+    kind: "shift",
+    text: "교대별 생산 · 주간 1,000 · 야간 208 · 불량 주간 7 · 야간 0",
+  });
+  // Headed 주간 and 야간 over the same columns.
+  const twoRows = {
+    caption: "",
+    head: [
+      "설비명",
+      "주간 생산수량",
+      "주간 불량수량",
+      "야간 생산수량",
+      "야간 불량수량",
+    ],
+    rows: [
+      ["CT-01", "520", "2", "208", "0"],
+      ["DNC-01", "480", "5", "192", "9"],
+    ],
+    more: 0,
+  };
+  assert.deepEqual(remarks(twoRows)[0], {
+    kind: "shift",
+    text: "교대별 생산 · 주간 1,000 · 야간 400 · 불량 주간 7 · 야간 9",
+  });
+  // A table without production says nothing; one row alone stands out
+  // against nothing.
+  assert.deepEqual(
+    remarks({
+      caption: "",
+      head: ["과목", "점수"],
+      rows: [
+        ["안전", "90"],
+        ["품질", "85"],
+      ],
+      more: 0,
+    }),
+    [],
+  );
+  assert.deepEqual(
+    remarks({
+      caption: "",
+      head: ["설비", "생산수량", "불량수량"],
+      rows: [["CT-01", "100", "9"]],
+      more: 0,
+    }),
+    [],
   );
 });

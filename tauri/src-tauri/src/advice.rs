@@ -1,15 +1,13 @@
-//! 화면 조언 (advice mode). In the programs the user allowed, the end of a
-//! click or a drag has its spot read through UI Automation and checked by
-//! rules on this PC; anything worth a look shows in a card beside the
-//! pointer. No model is asked and nothing is written to disk or sent: what
-//! is read lives until its review. A password field is never read, and the
-//! values of the logins file are blacked out before any rule sees the text.
-//! The watch ends with the login it was started under and with FACTOR.
+//! 메티스라이브. Local clicks stay local. An explicit request may send
+//! just the selected text to the chosen provider. No screen access.
 mod card;
+mod factor;
+mod opinion;
 mod read;
 pub(crate) mod rules;
 
 use crate::{
+    agent_link::{Adviser, Asked},
     click_watch::{self, Program},
     factor_auth::Accounts,
     logins::{self, Guard},
@@ -43,6 +41,7 @@ use windows::Win32::{
         WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WS_EX_TOOLWINDOW,
     },
 };
+use zeroize::Zeroizing;
 
 const APPS: usize = 20;
 const DOMAINS: usize = 10;
@@ -59,6 +58,11 @@ pub enum Request {
         apps: Vec<String>,
         domains: Vec<String>,
         always: bool,
+        /// Model chosen separately for this account in Metis settings.
+        #[serde(default)]
+        opinion: bool,
+        #[serde(default)]
+        model: String,
     },
     Stop {},
     Status {},
@@ -66,6 +70,8 @@ pub enum Request {
     Check {
         text: String,
         domains: Vec<String>,
+        #[serde(default)]
+        model: Option<String>,
     },
 }
 #[derive(Serialize, Default)]
@@ -78,6 +84,10 @@ pub struct Reply {
     apps: Option<Vec<Program>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<rules::Review>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opinion: Option<card::Opinion>,
+    /// This login connected its Claude Code.
+    claude: bool,
 }
 
 // Bind opt-in to the verified issuer + subject without exposing the
@@ -87,12 +97,15 @@ fn settings_key(scope: &str) -> String {
 }
 
 /// What a watch looks for: the allowed programs by executable file name,
-/// the company's domains and whether every result is shown.
-#[derive(Clone, Debug, Default)]
+/// the company's domains, whether every result is shown, and who is asked
+/// for an opinion when the user wants one.
+#[derive(Clone, Default)]
 struct Config {
     apps: Vec<String>,
     rules: rules::Rules,
     always: bool,
+    adviser: Option<Arc<Reviewer>>,
+    revision: Arc<()>,
 }
 /// An executable's file name as the allow list keeps it, lowercased.
 fn app_name(raw: &str) -> Option<String> {
@@ -136,7 +149,7 @@ fn domains(raw: &[String]) -> Result<Vec<String>, String> {
 impl Config {
     fn of(apps: &[String], domain_list: &[String], always: bool) -> Result<Self, String> {
         if apps.len() > APPS {
-            return Err("조언 받는 앱은 20개까지".into());
+            return Err("허용한 앱은 20개까지".into());
         }
         let mut names: Vec<String> = vec![];
         for app in apps {
@@ -151,6 +164,8 @@ impl Config {
                 domains: domains(domain_list)?,
             },
             always,
+            adviser: None,
+            revision: Arc::new(()),
         })
     }
 }
@@ -286,7 +301,7 @@ fn masked(guard: &Guard, mut seen: rules::Seen) -> rules::Seen {
 fn key(seen: &rules::Seen, review: &rules::Review) -> String {
     let found: Vec<&str> = review.findings.iter().map(|f| f.rule).collect();
     let what = if seen.drag {
-        seen.selection.chars().take(200).collect::<String>()
+        seen.selection.clone()
     } else {
         let step = found.iter().any(|rule| rule.starts_with("action_"));
         format!(
@@ -295,7 +310,80 @@ fn key(seen: &rules::Seen, review: &rules::Review) -> String {
             if step { seen.name.as_str() } else { "" }
         )
     };
-    format!("{}\u{1}{}\u{1}{}", seen.title, what, found.join(","))
+    // The duplicate cache never retains selected text, titles or links.
+    let mut digest = Sha256::new();
+    for part in [seen.title.as_str(), &what, &found.join(",")] {
+        digest.update(part.as_bytes());
+        digest.update([0]);
+    }
+    hex::encode(digest.finalize())
+}
+
+// A choice is closed over the verified session. No implicit switch to a
+// second provider on failure. Both tickets cancel on drop.
+enum Reviewer {
+    Factor(AppHandle, u64),
+    Claude(Arc<Adviser>),
+}
+#[derive(Default)]
+struct Ticket {
+    _factor: Option<factor::Ticket>,
+    _claude: Option<Asked>,
+}
+impl Reviewer {
+    fn of(window: &Webview, generation: u64, model: &str) -> Option<Arc<Self>> {
+        match model {
+            "factor" => Some(Arc::new(Self::Factor(
+                window.app_handle().clone(),
+                generation,
+            ))),
+            "" => None,
+            _ => {
+                Adviser::of(window, generation, model).map(|a| Arc::new(Self::Claude(Arc::new(a))))
+            }
+        }
+    }
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Factor(..) => "FACTOR",
+            Self::Claude(_) => "Claude Code",
+        }
+    }
+    fn connected(&self) -> bool {
+        match self {
+            Self::Factor(app, generation) => app
+                .try_state::<Accounts>()
+                .is_some_and(|a| a.generation() == Ok(*generation)),
+            Self::Claude(a) => a.connected(),
+        }
+    }
+    fn ask(
+        &self,
+        selection: Zeroizing<String>,
+        done: impl FnOnce(Result<String, String>) + Send + 'static,
+    ) -> Ticket {
+        match self {
+            Self::Factor(app, generation) => Ticket {
+                _factor: Some(factor::ask(app.clone(), *generation, selection, done)),
+                ..Ticket::default()
+            },
+            Self::Claude(agent) => {
+                let question = Adviser::selection(&selection);
+                Ticket {
+                    _claude: Some(agent.ask(question, done)),
+                    ..Ticket::default()
+                }
+            }
+        }
+    }
+}
+
+/// Text for the current card only, released on hide, revoke, or logout.
+struct Open {
+    turn: u64,
+    revision: Arc<()>,
+    asks: Option<(Arc<Reviewer>, Zeroizing<String>)>,
+    asked: Option<Ticket>,
 }
 
 type Live = Box<dyn Fn() -> bool + Send>;
@@ -308,6 +396,14 @@ struct Work {
     guard: Guard,
 }
 impl Work {
+    fn current(&self, revision: &Arc<()>) -> bool {
+        !self.quit.load(Relaxed)
+            && (self.live)()
+            && self
+                .config
+                .lock()
+                .is_ok_and(|c| Arc::ptr_eq(&c.revision, revision))
+    }
     fn permits(&self, program: &Program) -> bool {
         !self.quit.load(Relaxed)
             && (self.live)()
@@ -325,7 +421,9 @@ fn work(job: Work) {
     let mut card = card::Card::find(&job.app);
     let mut known = HashMap::new();
     let mut recent: Vec<(String, Instant)> = vec![];
-    let (mut down, mut swallow) = (None::<Mouse>, false);
+    let (tell, told) = mpsc::channel::<(u64, Result<String, String>)>();
+    let (mut turn, mut open) = (0u64, None::<Open>);
+    let (mut down, mut swallow, mut pending_row) = (None::<Mouse>, false, None::<u64>);
     let mut checked = Instant::now();
     while !job.quit.load(Relaxed) {
         let now = Instant::now();
@@ -335,8 +433,17 @@ fn work(job: Work) {
                 break;
             }
         }
-        if card.expired(now) {
+        if card.expired(now) || open.as_ref().is_some_and(|o| !job.current(&o.revision)) {
             card.hide(&job.app);
+            open = None;
+        }
+        for (asked, answer) in told.try_iter() {
+            if open
+                .as_ref()
+                .is_some_and(|o| o.turn == asked && job.current(&o.revision))
+            {
+                card.answer(&job.app, answer);
+            }
         }
         let first = match job.presses.recv_timeout(Duration::from_millis(150)) {
             Ok(first) => first,
@@ -349,10 +456,20 @@ fn work(job: Work) {
         for mouse in std::iter::once(first).chain(job.presses.try_iter()) {
             match mouse.press {
                 Press::Down | Press::Right => {
-                    if card.visible() {
+                    let on_card = card.contains(mouse.pt);
+                    pending_row = None;
+                    if on_card && mouse.press == Press::Down && card.on_row(mouse.pt) {
+                        pending_row = open
+                            .as_ref()
+                            .filter(|o| job.current(&o.revision) && card.asks(Instant::now()))
+                            .map(|o| o.turn);
+                        (swallow, down) = (true, None);
+                        continue;
+                    }
+                    if card.visible() && (on_card || !card.pinned()) {
                         // A press on the card closes it and goes no further.
-                        let on_card = card.contains(mouse.pt);
                         card.hide(&job.app);
+                        open = None;
                         if on_card {
                             swallow = mouse.press == Press::Down;
                             down = None;
@@ -363,6 +480,23 @@ fn work(job: Work) {
                 }
                 Press::Up => {
                     if std::mem::take(&mut swallow) {
+                        // A full click on the rendered button of this same card.
+                        if let Some(id) = pending_row.take() {
+                            if let Some(open) = open.as_mut().filter(|o| {
+                                o.turn == id
+                                    && card.asks(Instant::now())
+                                    && card.on_row(mouse.pt)
+                                    && job.current(&o.revision)
+                            }) {
+                                if let Some((adviser, question)) = open.asks.take() {
+                                    let (asked, tell) = (open.turn, tell.clone());
+                                    open.asked = Some(adviser.ask(question, move |answer| {
+                                        let _ = tell.send((asked, answer));
+                                    }));
+                                    card.tell(&job.app, card::Opinion::Asking);
+                                }
+                            }
+                        }
                         continue;
                     }
                     if let Some(start) = down.take() {
@@ -385,6 +519,9 @@ fn work(job: Work) {
             .abs()
             .max((end.pt.y - start.pt.y).abs())
             >= DRAG;
+        if drag && top_window(start.pt) != Some((root, process)) {
+            continue;
+        }
         // The program updates its selection and its reading pane first.
         thread::sleep(Duration::from_millis(if drag { 60 } else { 250 }));
         if !job.permits(&program) || top_window(end.pt) != Some((root, process)) {
@@ -395,7 +532,13 @@ fn work(job: Work) {
         };
         let seen = masked(&job.guard, seen);
         let review = rules::review(&seen, &config.rules);
-        if !rules::worth(&review, &seen, config.always)
+        let asks = config
+            .adviser
+            .as_ref()
+            .filter(|a| a.connected())
+            .and_then(|a| opinion::question(&seen).map(|text| (a.clone(), text)));
+        if (!rules::worth(&review, &seen, config.always) && asks.is_none())
+            || !job.current(&config.revision)
             || !job.permits(&program)
             || top_window(end.pt) != Some((root, process))
         {
@@ -408,8 +551,17 @@ fn work(job: Work) {
             continue;
         }
         recent.push((key, now));
-        card.show(&job.app, end.pt, &review, &program.name);
+        turn += 1;
+        let row = asks.as_ref().map(|(a, _)| a.label());
+        open = Some(Open {
+            turn,
+            revision: config.revision,
+            asks,
+            asked: None,
+        });
+        card.show(&job.app, end.pt, review, &program.name, row);
     }
+    drop(open);
     card.hide(&job.app);
     job.quit.store(true, Relaxed);
     drop(reader);
@@ -417,6 +569,56 @@ fn work(job: Work) {
         // SAFETY: balances the successful CoInitializeEx above, after the
         // reader that used COM is gone.
         unsafe { CoUninitialize() };
+    }
+}
+
+/// What the card shows for an answer, or for none.
+fn said(answer: Result<String, String>, review: &mut rules::Review) -> card::Opinion {
+    match answer {
+        Ok(text) => match opinion::Decision::parse(&text) {
+            Some(decision) => {
+                decision.apply(review);
+                card::Opinion::Answer {
+                    lines: decision.opinion(),
+                }
+            }
+            None => card::Opinion::Failed {
+                why: opinion::failure(""),
+            },
+        },
+        Err(code) => card::Opinion::Failed {
+            why: opinion::failure(&code),
+        },
+    }
+}
+
+async fn trial(
+    window: &Webview,
+    generation: u64,
+    model: &str,
+    seen: &rules::Seen,
+    review: &mut rules::Review,
+) -> card::Opinion {
+    let Some(text) = opinion::question(seen) else {
+        return card::Opinion::Failed {
+            why: "민감한 정보가 있거나 범위를 벗어나 PC에서만 검토했습니다.",
+        };
+    };
+    let Some(adviser) = Reviewer::of(window, generation, model).filter(|a| a.connected()) else {
+        return card::Opinion::Failed {
+            why: "선택한 모델의 연결을 확인해 주세요. 글을 보내지 않았습니다.",
+        };
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ticket = adviser.ask(text, move |r| {
+        let _ = tx.send(r);
+    });
+    let result = tokio::time::timeout(Duration::from_secs(95), rx).await;
+    match result {
+        Ok(Ok(answer)) => said(answer, review),
+        _ => card::Opinion::Failed {
+            why: "모델 응답을 받지 못해 PC 결과만 표시합니다.",
+        },
     }
 }
 
@@ -476,7 +678,7 @@ fn watching(generation: u64) -> bool {
     })
 }
 fn start(app: &AppHandle, generation: u64, config: Config, live: Live) -> Result<bool, String> {
-    let mut active = ACTIVE.lock().map_err(|_| "조언 상태 오류")?;
+    let mut active = ACTIVE.lock().map_err(|_| "메티스라이브 상태 오류")?;
     if !live() {
         return Err("로그인 상태를 확인해 주세요.".into());
     }
@@ -484,7 +686,7 @@ fn start(app: &AppHandle, generation: u64, config: Config, live: Live) -> Result
         .as_ref()
         .filter(|w| w.generation == generation && w.alive())
     {
-        *w.config.lock().map_err(|_| "조언 상태 오류")? = config;
+        *w.config.lock().map_err(|_| "메티스라이브 상태 오류")? = config;
         return Ok(true);
     }
     if let Some(old) = active.take() {
@@ -494,7 +696,7 @@ fn start(app: &AppHandle, generation: u64, config: Config, live: Live) -> Result
         card::close(app);
         return Ok(false);
     }
-    card::ensure(app).ok_or("조언 카드를 만들지 못했습니다.")?;
+    card::ensure(app).ok_or("메티스라이브 카드를 만들지 못했습니다.")?;
     *active = Watcher::begin(app, generation, config, live);
     Ok(active.is_some())
 }
@@ -556,25 +758,40 @@ fn open_apps() -> Vec<Program> {
     out
 }
 
-/// 설정 › 화면 조언. Cloud builds only, from the workspace window, under
+/// 설정 › 메티스라이브. Cloud builds only, from the workspace window, under
 /// the login in use.
-#[tauri::command(async)]
-pub fn advice_watch(window: Webview, generation: u64, request: Request) -> Result<Reply, String> {
+#[tauri::command]
+pub async fn advice_watch(
+    window: Webview,
+    generation: u64,
+    request: Request,
+) -> Result<Reply, String> {
     let profile = crate::profile(&window)?;
     if profile.track != "cloud" {
-        return Err("이 버전에서는 화면 조언을 쓸 수 없습니다.".into());
+        return Err("이 버전에서는 메티스라이브를 쓸 수 없습니다.".into());
     }
     let scope = window
         .state::<Accounts>()
         .schedule_scope(Some(generation))?;
     let app = window.app_handle().clone();
+    let claude = Adviser::of(&window, generation, "").is_some_and(|a| {
+        if matches!(&request, Request::Apps {}) ||
+            matches!(&request, Request::Start { opinion:true, model,.. } if model!="factor" && !a.connected()) ||
+            matches!(&request, Request::Check { model:Some(model),.. } if model!="factor") {a.refresh();}
+        a.connected()
+    });
     match request {
         Request::Start {
             apps,
             domains,
             always,
+            opinion,
+            model,
         } => {
-            let config = Config::of(&apps, &domains, always)?;
+            let mut config = Config::of(&apps, &domains, always)?;
+            if opinion {
+                config.adviser = Reviewer::of(&window, generation, &model);
+            }
             let accounts = app.clone();
             let live: Live = Box::new(move || {
                 accounts
@@ -583,24 +800,34 @@ pub fn advice_watch(window: Webview, generation: u64, request: Request) -> Resul
             });
             Ok(Reply {
                 watching: start(&app, generation, config, live)?,
+                claude,
                 ..Reply::default()
             })
         }
         Request::Stop {} => {
             stop(&app);
-            Ok(Reply::default())
+            Ok(Reply {
+                claude,
+                ..Reply::default()
+            })
         }
         Request::Status {} => Ok(Reply {
             watching: watching(generation),
             settings_key: Some(settings_key(&scope)),
+            claude,
             ..Reply::default()
         }),
         Request::Apps {} => Ok(Reply {
             watching: watching(generation),
             apps: Some(open_apps()),
+            claude,
             ..Reply::default()
         }),
-        Request::Check { text, domains } => {
+        Request::Check {
+            text,
+            domains,
+            model,
+        } => {
             let rules = rules::Rules {
                 domains: self::domains(&domains)?,
             };
@@ -610,9 +837,21 @@ pub fn advice_watch(window: Webview, generation: u64, request: Request) -> Resul
                 selection: guard.fit(&text, CHECK),
                 ..rules::Seen::default()
             };
+            let mut review = rules::review(&seen, &rules);
+            let opinion = match model {
+                Some(ref model) => {
+                    Some(trial(&window, generation, model, &seen, &mut review).await)
+                }
+                None => None,
+            };
+            window
+                .state::<Accounts>()
+                .schedule_scope(Some(generation))?;
             Ok(Reply {
                 watching: watching(generation),
-                review: Some(rules::review(&seen, &rules)),
+                review: Some(review),
+                opinion,
+                claude,
                 ..Reply::default()
             })
         }
@@ -662,6 +901,38 @@ mod tests {
         assert_eq!(config.apps, vec!["outlook.exe", "chrome.exe"]);
         assert_eq!(config.rules.domains, vec!["example.com"]);
         assert!(config.always);
+    }
+
+    #[test]
+    fn an_answer_is_shown_as_lines_and_a_failure_as_what_to_do() {
+        let mut review = rules::review(&rules::Seen::default(), &rules::Rules::default());
+        let ok = serde_json::json!({"intent":"notice","signals":[],"reason":"안내문","check":"표현 확인","next":"전화 확인"});
+        assert!(
+            matches!(said(Ok(ok.to_string()),&mut review),card::Opinion::Answer{lines} if lines.len()==3)
+        );
+        for none in [Ok(" \n".into()), Err("AGENT_CHAT_BROKEN".into())] {
+            assert!(matches!(
+                said(none, &mut review),
+                card::Opinion::Failed { .. }
+            ));
+        }
+        // An older page sends neither word and gets no row.
+        let start = serde_json::json!({"kind":"start","apps":[],"domains":[],"always":false});
+        assert!(matches!(
+            serde_json::from_value(start).unwrap(),
+            Request::Start { opinion: false, model, .. } if model.is_empty()
+        ));
+    }
+
+    #[test]
+    fn the_text_reviewer_never_accepts_media() {
+        for key in ["png", "image", "audio", "video", "screenshot", "frame"] {
+            let unknown = serde_json::json!({"kind":key, "model":"factor"});
+            let mut check = serde_json::json!({"kind":"check", "text":"확인", "domains":[]});
+            check[key] = serde_json::json!("not allowed");
+            assert!(serde_json::from_value::<Request>(unknown).is_err());
+            assert!(serde_json::from_value::<Request>(check).is_err());
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ import {
   Zap,
 } from "@lucide/vue";
 import CopyText from "../CopyText.vue";
-import type { Capture } from "./capture";
+import type { Capture, Scope } from "./capture";
 import { nativeWatcher } from "./clicks";
 import type { Studio, Page } from "./store";
 import {
@@ -86,6 +86,8 @@ const tabs: { id: Page; label: string }[] = [
 const scroll = ref<HTMLElement>();
 const recorder = ref<HTMLDialogElement>(),
   confirm = ref<HTMLDialogElement>();
+// One window, or every program of the PC.
+const scope = ref<Scope>("window");
 const chosen = ref<Skill["kind"]>("document"),
   team = ref(""),
   name = ref(""),
@@ -168,7 +170,13 @@ async function start(video: boolean) {
     return;
   }
   // Keep getDisplayMedia on the original button's user gesture.
-  const started = record.start(chosen.value, team.value, name.value, video);
+  const started = record.start(
+    chosen.value,
+    team.value,
+    name.value,
+    video,
+    scope.value,
+  );
   recorder.value?.close();
   await started;
   if (!props.active && record.state.phase === "recording") record.pause();
@@ -563,8 +571,9 @@ const pressed = computed(() => {
               <div>
                 <h3>내 업무를 스킬로 만들려면</h3>
                 <p>
-                  창을 녹화하거나 FACTOR에서 작업한 순서를 기록하세요. 단계마다
-                  판단 기준을 적으면 부서별로 찾아 쓸 수 있습니다.
+                  창 하나나 PC 전체를 녹화하세요. 엑셀 · ERP · 메일처럼
+                  프로그램을 오가는 업무도 순서대로 기록합니다. 단계마다 판단
+                  기준을 적으면 부서별로 찾아 쓸 수 있습니다.
                 </p>
                 <button
                   class="sk-text"
@@ -924,10 +933,35 @@ const pressed = computed(() => {
           직접 정할 양식
         </button>
       </div>
-      <p class="sk-muted">
+      <div class="sk-field" role="group" aria-labelledby="capture-where">
+        <span id="capture-where">기록 범위</span>
+        <div class="sk-switch">
+          <button
+            type="button"
+            data-testid="record-scope-window"
+            :aria-pressed="scope === 'window'"
+            @click="scope = 'window'"
+          >
+            창 하나</button
+          ><button
+            type="button"
+            data-testid="record-scope-desktop"
+            :aria-pressed="scope === 'desktop'"
+            @click="scope = 'desktop'"
+          >
+            PC 전체
+          </button>
+        </div>
+      </div>
+      <p v-if="scope === 'window'" class="sk-muted">
         선택한 창에는 민감한 내용이 보일 수 있습니다. 인증 화면을 닫고
         시작하세요. 화면에 표시된 입력값은 영상에 보일 수 있습니다. 영상은 검토
         중에만 사용합니다. 최대 10분 또는 64MB입니다.
+      </p>
+      <p v-else class="sk-muted" data-testid="capture-desktop-note">
+        화면 영상에는 메신저 · 메일 · 개인 창도 보입니다. 인증 화면과 개인 창을
+        닫고 시작하거나 영상 없이 클릭만 기록하세요. 영상은 검토 중에만 쓰고
+        저장하지 않습니다. 최대 10분 또는 64MB입니다.
       </p>
       <div class="sk-error" role="alert" v-if="problem">{{ problem }}</div>
       <div class="sk-modal-actions">
@@ -936,27 +970,45 @@ const pressed = computed(() => {
           data-testid="record-window"
           @click="start(true)"
         >
-          <MonitorPlay />창 선택 후 녹화
+          <MonitorPlay />{{
+            scope === "window" ? "창 선택 후 녹화" : "화면 선택 후 녹화"
+          }}
         </button>
         <button
           class="sk-ghost"
           data-testid="record-actions"
           @click="start(false)"
         >
-          <MousePointer2 />동작만 기록
+          <MousePointer2 />{{
+            scope === "window" ? "동작만 기록" : "영상 없이 클릭만 기록"
+          }}
         </button>
       </div>
       <dl class="sk-scope" data-testid="capture-scope">
         <dt>클릭 기록</dt>
-        <dd>
+        <dd v-if="scope === 'window'">
           선택한 창에서 누른 항목의 이름(버튼 · 메뉴 · 링크 · 목록 행) · ID · 웹
           페이지 주소 · 누른 위치 · 창 제목
         </dd>
+        <dd v-else>
+          모든 프로그램에서 누른 항목의 이름(버튼 · 메뉴 · 링크 · 목록 행) ·
+          프로그램 이름 · ID · 웹 페이지 주소 · 누른 위치 · 창 제목
+        </dd>
         <dt>기록 제외</dt>
-        <dd>입력한 값 · 키 입력 · 소리 · 다른 창</dd>
+        <dd>
+          {{
+            scope === "window"
+              ? "입력한 값 · 키 입력 · 소리 · 다른 창"
+              : "입력한 값 · 키 입력 · 소리 · FACTOR · 작업 표시줄 · 시작 메뉴"
+          }}
+        </dd>
       </dl>
       <p class="sk-muted">
-        동작 기록은 FACTOR 안에서 지원하는 작업과 직접 남긴 표식에 한합니다.
+        {{
+          scope === "window"
+            ? "동작 기록은 FACTOR 안에서 지원하는 작업과 직접 남긴 표식에 한합니다."
+            : "누른 순서대로 단계를 만들고 프로그램이 바뀐 단계에 이름을 붙입니다. 자동화는 단계마다 그 프로그램 창으로 옮겨 가며 실행합니다."
+        }}
       </p>
       <div class="sk-modal-actions sk-secondary-actions">
         <button class="sk-plain" @click="write" data-testid="write-skill">

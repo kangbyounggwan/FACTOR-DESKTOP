@@ -30,6 +30,7 @@ import {
   compare,
   figures,
   headline,
+  remarks,
   rowChanges,
   tableName,
   taskText,
@@ -209,6 +210,17 @@ const sheets = computed(() =>
     }),
   ),
 );
+// What stands out in the tables of production, by table.
+const remarked = computed(() =>
+  pages.value.flatMap((page) =>
+    page.tables.flatMap((table, t) => {
+      const found = remarks(table);
+      return found.length
+        ? [{ name: tableName(table, t), title: page.title, found }]
+        : [];
+    }),
+  ),
+);
 const shownLines = 4;
 const texts = computed(() => pages.value.map(textLines));
 const long = (at: number) =>
@@ -262,6 +274,31 @@ const count = (n: number) => n.toLocaleString("ko-KR");
       </ol>
     </section>
 
+    <section
+      v-if="remarked.length"
+      class="part"
+      :aria-labelledby="id + '-remarks'"
+      data-testid="result-remarks"
+    >
+      <div class="part-head">
+        <h4 :id="id + '-remarks'">특이점</h4>
+      </div>
+      <div v-for="(group, g) in remarked" :key="g" class="remarks">
+        <p v-if="remarked.length > 1" class="told-name">
+          <b>{{ group.title }}</b> · {{ group.name }}
+        </p>
+        <ul>
+          <li
+            v-for="(remark, r) in group.found"
+            :key="r"
+            :data-kind="remark.kind"
+            data-testid="result-remark"
+          >
+            {{ tight(remark.text) }}
+          </li>
+        </ul>
+      </div>
+    </section>
     <section
       v-if="comparison && comparison.verdict !== 'first' && pages.length"
       class="part"
@@ -495,6 +532,18 @@ const count = (n: number) => n.toLocaleString("ko-KR");
             </p>
           </header>
           <p v-if="item.page.changing" class="changing">{{ changingText }}</p>
+          <p
+            v-if="item.page.fields?.length"
+            class="bar"
+            data-testid="result-bar"
+          >
+            검색 조건 ·
+            {{
+              item.page.fields
+                .map((f) => (f.value ? f.name + " " + f.value : f.name))
+                .join(" · ")
+            }}
+          </p>
           <p v-if="item.page.headings.length" class="headings">
             {{ item.page.headings.join(" · ") }}
           </p>
@@ -1007,6 +1056,27 @@ ins {
 .headings {
   font-size: 13px;
   color: #4b4e56;
+}
+.bar {
+  font-size: 13px;
+  color: #43464d;
+  overflow-wrap: anywhere;
+}
+.remarks ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: #2f3138;
+}
+.remarks li[data-kind="defect"],
+.remarks li[data-kind="idle"] {
+  color: #7a4a06;
+}
+.remarks + .remarks {
+  margin-top: 8px;
 }
 .block {
   display: grid;

@@ -34,6 +34,7 @@ function moduleFor(file, deps = {}) {
 }
 const sent = [];
 const agent = moduleFor("agent-link", {
+  "./claude-models": moduleFor("claude-models"),
   "@tauri-apps/api/core": {
     invoke: async (cmd, args) => (sent.push([cmd, args]), null),
   },
@@ -203,6 +204,108 @@ test("The Rust module never names a print mode, a server mode or a vendor creden
         ),
         String(file),
       );
+});
+
+test("Opinions require a click on one rendered row or a deliberate settings trial", () => {
+  const advice = read("src-tauri/src/advice.rs");
+  const code = advice.slice(0, advice.indexOf("#[cfg(test)]\nmod tests"));
+  const down = code.slice(
+    code.indexOf("if on_card && mouse.press == Press::Down"),
+    code.indexOf("if card.visible()"),
+  );
+  const up = code.slice(
+    code.indexOf("if let Some(id) = pending_row.take()"),
+    code.indexOf("if let Some(start) = down.take()"),
+  );
+  assert.match(down, /card\.on_row\(mouse.pt\)/);
+  assert.match(
+    down,
+    /job\.current\(&o\.revision\) && card\.asks\(Instant::now\(\)\)/,
+  );
+  for (const check of [
+    "o.turn == id",
+    "card.asks(Instant::now())",
+    "card.on_row(mouse.pt)",
+    "job.current(&o.revision)",
+    "open.asks.take()",
+    "adviser.ask(question, move |answer|",
+  ])
+    assert.ok(up.includes(check), check);
+  assert.equal((code.match(/\badviser\.ask\(/g) ?? []).length, 2);
+  const trial = code.slice(
+    code.indexOf("async fn trial("),
+    code.indexOf("struct Watcher"),
+  );
+  assert.match(trial, /opinion::question\(seen\)/);
+  assert.match(
+    trial,
+    /Reviewer::of\(window, generation, model\).filter\(\|a\| a.connected\(\)\)/,
+  );
+  assert.match(trial, /adviser\.ask\(text,/);
+  assert.match(code, /selection: guard.fit\(&text, CHECK\)/);
+  assert.match(
+    code,
+    /if opinion \{\s*config\.adviser = Reviewer::of\(&window, generation, &model\);/,
+  );
+  assert.match(
+    code,
+    /\.adviser\s*\.as_ref\(\)\s*\.filter\(\|a\| a.connected\(\)\)\s*\.and_then\(\|a\| opinion::question\(&seen\)/,
+  );
+  assert.ok(
+    code.indexOf("let seen = masked(&job.guard, seen);") <
+      code.indexOf("opinion::question("),
+  );
+  const card = read("src-tauri/src/advice/card.rs");
+  assert.match(card, /GetAncestor\(WindowFromPoint\(pt\), GA_ROOT\)/);
+  assert.match(card, /window\.__factorHit/);
+  assert.match(read("src/advice-card.ts"), /elementFromPoint/);
+  const route = read("src-tauri/src/advice/factor.rs");
+  assert.ok(route.indexOf(".head(&url)") < route.indexOf(".post(&url)"));
+  assert.match(route, /X-Factor-Metis/);
+  assert.match(route, /chat_token\(generation\)/);
+  assert.doesNotMatch(
+    route,
+    /window_title|chat_history|thread_id|file_path|\.link\b/,
+  );
+  // The card's page still has no command to call.
+  assert.ok(
+    !/\binvoke\b|__TAURI/.test(
+      read("src/advice-card.ts") +
+        read("src/AdviceCard.vue") +
+        read("src/AdviceReview.vue"),
+    ),
+  );
+  for (const file of readdirSync(
+    new URL("../src-tauri/capabilities", import.meta.url),
+  ))
+    assert.ok(
+      !read("src-tauri/capabilities/" + file).includes("advice-card"),
+      file,
+    );
+  // One question: nothing resumed, no server, no data, not saved on disk.
+  const chat = source("agent_link/chat.rs");
+  const once = chat.slice(
+    chat.indexOf("pub(super) fn once("),
+    chat.indexOf("\n}\n", chat.indexOf("pub(super) fn once(")),
+  );
+  assert.deepEqual(chat.match(/"--no-session-persistence"/g), [
+    '"--no-session-persistence"',
+  ]);
+  assert.match(
+    once,
+    /let extra = \["--no-session-persistence"\.into\(\), "--safe-mode"\.into\(\)\];\n\s+let spawned =\s+launch::chat\(&program, None, model, Some\(Effort::Low\), &extra, &env, &dir\)/,
+  );
+  assert.ok(!/mcp|data::|resume|threads/.test(once));
+  // Its failures are told by the codes the module gives.
+  const codes = read("src-tauri/src/advice/opinion.rs").match(
+    /"AGENT_[A-Z_]+(?=[":])/g,
+  );
+  assert.ok(codes.length >= 6);
+  for (const code of new Set(codes))
+    assert.ok(
+      production.some(([, text]) => text.includes(code + '"')),
+      code,
+    );
 });
 
 test("Launch shapes are a closed list of fixed words", () => {
@@ -405,8 +508,34 @@ test("Only the workspace command reaches the module; automations, reminders and 
       permission,
     );
   }
-  // The module keeps its starters to itself.
+  // The module keeps its starters to itself. 메티스라이브 alone gets one
+  // thing more: to ask for an opinion, which ends when it lets go.
   const root = production[0][1];
+  assert.deepEqual(
+    root
+      .match(/^\s*pub\(crate\) (?:async )?(?:fn|struct|enum) \w+/gm)
+      .map((line) => line.trim()),
+    [
+      "pub(crate) struct Adviser",
+      "pub(crate) struct Asked",
+      "pub(crate) fn of",
+      "pub(crate) fn refresh",
+      "pub(crate) fn connected",
+      "pub(crate) fn selection",
+      "pub(crate) fn ask",
+    ],
+  );
+  for (const file of readdirSync(new URL("../src-tauri/src", import.meta.url), {
+    recursive: true,
+  })) {
+    const name = String(file).replaceAll("\\", "/");
+    if (!name.endsWith(".rs") || name.startsWith("agent_link")) continue;
+    assert.equal(
+      /\bAdviser\b|agent_link::(?!agent_|AgentLink)/.test(rust(name)),
+      name === "advice.rs",
+      name,
+    );
+  }
   assert.deepEqual(root.match(/^pub (?:async )?(?:fn|struct|enum) \w+/gm), [
     "pub enum Tool",
     "pub enum Request",
@@ -472,6 +601,11 @@ test("Only the workspace command reaches the module; automations, reminders and 
       text.includes("chat::ask("),
       file === "agent_link.rs",
       file + " asks",
+    );
+    assert.equal(
+      (text.match(/chat::once\(/g) ?? []).length,
+      file === "agent_link.rs" ? 1 : 0,
+      file + " asks once",
     );
     assert.equal(
       text.includes("launch::chat("),

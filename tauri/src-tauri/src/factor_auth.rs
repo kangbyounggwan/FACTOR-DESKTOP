@@ -282,6 +282,7 @@ async fn end(window: &Webview, generation: u64) -> Result<(), String> {
     window.state::<crate::relay::Relay>().closed();
     window.state::<crate::seohan::Connection>().clear();
     window.state::<crate::api_provider::ApiProviders>().clear();
+    crate::gemini::end(window.app_handle());
     window.state::<crate::agent_link::AgentLink>().clear();
     crate::advice::stop(window.app_handle());
     crate::close_documents(window.app_handle());

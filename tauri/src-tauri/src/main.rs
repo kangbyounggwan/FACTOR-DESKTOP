@@ -8,6 +8,7 @@ mod company;
 mod factor_auth;
 mod factor_chat;
 mod field;
+mod gemini;
 mod logins;
 mod mcp;
 mod network;
@@ -561,6 +562,7 @@ fn main() {
         .manage(site::Requests::default())
         .manage(relay::Relay::default())
         .manage(api_provider::ApiProviders::default())
+        .manage(gemini::Sessions::default())
         .manage(agent_link::AgentLink::default())
         .on_window_event(|w, event| {
             skill_run::follow(w, event);
@@ -574,6 +576,7 @@ fn main() {
                 w.state::<site::Requests>().close();
                 w.state::<relay::Relay>().closed();
                 w.state::<api_provider::ApiProviders>().clear();
+                gemini::end(w.app_handle());
                 w.state::<agent_link::AgentLink>().clear();
                 advice::stop(w.app_handle());
                 close_documents(w.app_handle());
@@ -650,6 +653,10 @@ fn main() {
             relay::report_event,
             click_watch::skill_watch,
             advice::advice_watch,
+            gemini::gemini_account,
+            gemini::gemini_stream,
+            gemini::gemini_input,
+            gemini::gemini_ticket,
             skill_run::skill_run,
             skill_run::run_sessions,
             api_provider::api_providers,

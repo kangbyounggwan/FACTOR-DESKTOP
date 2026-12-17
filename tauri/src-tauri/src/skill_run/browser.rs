@@ -12,9 +12,10 @@
 //! rewritten. A page in it reaches nothing of the app: no capability names
 //! the page or any window, and the app's own files are refused to it.
 use super::{
+    bar,
     cdp::{self, cut, Cdp, Fault, Watch, Wire},
-    held, root, sign_in_form, submit, whereabouts, Act, Acted, Driver, Evidence, Halt, Notice,
-    Page, Said, Table, View, Where, STEP, WORDS,
+    held, root, sign_in_form, submit, whereabouts, Act, Acted, Condition, Driver, Evidence, Halt,
+    Notice, Page, Said, Table, View, Where, COLUMNS, FIELDS, OPTIONS, ROWS, STEP, TABLES, WORDS,
 };
 use crate::{
     click_watch,
@@ -98,33 +99,95 @@ const docs = (d, out = []) => {
 const LIGHT: &str = "({ title: document.title, address: location.href })";
 /// What a person would read off the page. The text of an input field is
 /// never part of it. Every string is cut at its bound and not before.
+///
+/// Rows come with every column in its place: a cell that spans rows stands
+/// in each of them, one that spans columns in the first, and a heading over
+/// several columns names each of them. Heading rows are those of heading
+/// cells, or else the first rows all in words over columns of numbers.
+/// Several are joined, 주간 over 생산수량 as 주간 생산수량. A heading kept in
+/// a table of its own, above a body that scrolls, goes onto that body. The
+/// table that lays out the search bar is told as `fields`.
 const READ: &str = r#"
+const WIDE = 24, LONG = 300, MOST = 6;
 const cut = (s, n) => (s.length > n ? s.slice(0, /[\ud800-\udbff]/.test(s[n - 1]) ? n + 1 : n) : s).toWellFormed();
 const line = (s, n) => cut((s || '').replace(/\s+/g, ' ').trim(), n);
 const all = docs(document);
 const pick = q => all.flatMap(d => [...d.querySelectorAll(q)]).filter(seen);
 const GRID = 'table,[role=table],[role=grid]';
 const cells = r => r.cells ? [...r.cells] : [...r.querySelectorAll('[role=cell],[role=gridcell],[role=columnheader],[role=rowheader]')];
-const heads = r => cells(r).length > 0 && cells(r).every(c => c.tagName === 'TH' || c.getAttribute('role') === 'columnheader');
-const texts = r => cells(r).slice(0, 12).map(c => line(c.innerText, 80));
-const laid = t => t.querySelector(GRID) || /^(presentation|none)$/.test(t.getAttribute('role') || '');
-const tables = pick(GRID).filter(t => !laid(t)).slice(0, 4).map(t => {
-  const rows = [...t.querySelectorAll('tr,[role=row]')].filter(seen);
-  const head = rows.length > 0 && heads(rows[0]) ? rows.shift() : null;
-  const caption = t.querySelector('caption');
-  return {
-    caption: line((caption && caption.innerText) || t.getAttribute('aria-label'), 120),
-    head: head ? texts(head) : [],
-    rows: rows.slice(0, 100).map(texts),
-    more: Math.max(0, rows.length - 100),
-  };
+const heads = r => cells(r).length > 0 && ((r.parentElement && r.parentElement.tagName === 'THEAD') || cells(r).every(c => c.tagName === 'TH' || c.getAttribute('role') === 'columnheader'));
+const found = runner();
+const laid = t => t.querySelector(GRID) || /^(presentation|none)$/.test(t.getAttribute('role') || '') || (found && found.root.contains(t) && typed(t).length > 0 && t.querySelectorAll('tr').length < 5);
+// Each row twice: with a value once where its cell spans columns, and with
+// the text in every column it spans, as a heading reads.
+const spread = t => {
+  const down = [];
+  return [...t.querySelectorAll('tr,[role=row]')].filter(seen).map(r => {
+    const row = [], full = [];
+    let at = 0;
+    const carry = () => {
+      for (; at < WIDE && down[at] && down[at].left > 0; at++) {
+        down[at].left--;
+        row[at] = full[at] = down[at].text;
+      }
+    };
+    for (const c of cells(r)) {
+      carry();
+      const text = line(c.innerText, 80);
+      for (let i = 0; i < (c.colSpan || 1) && at < WIDE; i++, at++) {
+        full[at] = text;
+        row[at] = i ? '' : text;
+        down[at] = { text, left: (c.rowSpan || 1) - 1 };
+      }
+    }
+    carry();
+    return { head: heads(r), row, full };
+  });
+};
+const figure = s => /^[-+−△▲▼(]?[₩$]?[\d,.]+%?\)?$/.test(s.replace(/\s+/g, ''));
+const worded = row => row.length > 1 && row.every(s => /\p{L}/u.test(s || ''));
+const titled = (row, below) => worded(row) && row.some((_, c) => {
+  const under = below.slice(0, 10).map(r => r[c] || '').filter(Boolean);
+  return under.length > 0 && under.every(figure);
 });
+const headOf = top => Array.from({ length: Math.max(0, ...top.map(r => r.length)) }, (_, c) => line([...new Set(top.map(r => r[c] || '').filter(Boolean))].join(' '), 80));
+const grids = [];
+for (const t of pick(GRID).filter(t => !laid(t))) {
+  const rows = spread(t), top = [];
+  while (rows.length && rows[0].head) top.push(rows.shift().full);
+  if (!top.length)
+    for (let n = 1; n < 4 && n < rows.length; n++)
+      if (rows.slice(0, n).every(r => worded(r.full)) && titled(rows[n - 1].full, rows.slice(n).map(r => r.row))) {
+        top.push(...rows.splice(0, n).map(r => r.full));
+        break;
+      }
+  const named = t.querySelector('caption'), box = t.getBoundingClientRect();
+  const grid = { caption: line((named && named.innerText) || t.getAttribute('aria-label'), 120), head: headOf(top), rows: rows.map(r => r.row), fulls: rows.map(r => r.full), box };
+  const last = grids[grids.length - 1];
+  if (last && !grid.head.length && grid.rows.length && Math.abs(last.box.left - box.left) < 24 && Math.abs(last.box.width - box.width) < 48) {
+    const wide = Math.max(...grid.rows.slice(0, 10).map(r => r.length));
+    const above = last.head.length && !last.rows.length ? last.head : !last.head.length && last.fulls.length < 4 && last.fulls.every(worded) ? headOf(last.fulls) : [];
+    // One more at its end stands over the scroll bar of the body.
+    if (above.length === wide || (above.length === wide + 1 && !above[wide])) {
+      Object.assign(last, { head: above.slice(0, wide), rows: grid.rows, fulls: grid.fulls, box });
+      continue;
+    }
+  }
+  grids.push(grid);
+}
+const tables = grids.slice(0, MOST).map(g => ({
+  caption: g.caption,
+  head: g.head,
+  rows: g.rows.slice(0, LONG).map(r => Array.from(r, s => s || '')),
+  more: Math.max(0, g.rows.length - LONG),
+}));
 const text = all.map(d => (d.body ? d.body.innerText.slice(0, 40000) : '')).join('\n')
   .split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
 return {
   title: line(document.title, 120),
   address: cut(location.href, 300),
   headings: pick('h1,h2,h3').map(h => line(h.innerText, 120)).filter(Boolean).slice(0, 20),
+  fields: told(found),
   tables,
   text: cut(text, 4000),
   busy: pick('[aria-busy=true],[role=progressbar]:not([aria-valuenow]),progress:not([value])').length > 0,
@@ -342,19 +405,35 @@ fn bound(read: &Value) -> Page {
     };
     let table = |table: &Value| {
         let rows = list(&table["rows"]);
-        let left = table["more"].as_u64().unwrap_or(0) + rows.len().saturating_sub(100) as u64;
+        let left = table["more"].as_u64().unwrap_or(0) + rows.len().saturating_sub(ROWS) as u64;
+        let kept = rows.iter().take(ROWS);
         Table {
             caption: word(&table["caption"], 120),
-            head: words(&table["head"], 12, 80),
-            rows: rows.iter().take(100).map(|r| words(r, 12, 80)).collect(),
+            head: words(&table["head"], COLUMNS, 80),
+            rows: kept.map(|r| words(r, COLUMNS, 80)).collect(),
             more: left.min(u64::from(u32::MAX)) as u32,
         }
+    };
+    let field = |field: &Value| super::Field {
+        name: word(&field["name"], 40),
+        kind: word(&field["kind"], 8),
+        value: word(&field["value"], 80),
+        options: words(&field["options"], OPTIONS, 40),
     };
     Page {
         title: word(&read["title"], 120),
         address: word(&read["address"], 300),
         headings: words(&read["headings"], 20, 120),
-        tables: list(&read["tables"]).iter().take(4).map(table).collect(),
+        fields: list(&read["fields"])
+            .iter()
+            .take(FIELDS)
+            .map(field)
+            .collect(),
+        tables: list(&read["tables"])
+            .iter()
+            .take(TABLES)
+            .map(table)
+            .collect(),
         text: word(&read["text"], 4000),
         changing: false,
         busy: read["busy"] == true,
@@ -712,6 +791,26 @@ impl Tab {
         }
         self.click(node)
     }
+    /// Puts one condition into the bar the control runs, as `bar::put`
+    /// tells it. The control is looked for each time: what a list was set
+    /// to may have loaded the page again.
+    fn put(&mut self, act: &Act<'_>, condition: &Condition) -> Result<u64, Fault> {
+        let began = Instant::now();
+        let node = loop {
+            match self.find(act) {
+                Ok(Pick::One(node)) => break node,
+                Ok(Pick::None) | Err(Fault::Refused)
+                    if began.elapsed() < act.find && !self.halt.halted() =>
+                {
+                    thread::sleep(self.left(LOOK)?);
+                }
+                Ok(_) => return Ok(0),
+                Err(fault) => return Err(fault),
+            }
+        };
+        let told = self.on(node, &function(&bar::put(condition)))?;
+        Ok(told.as_u64().unwrap_or(0))
+    }
     fn form(&mut self) -> Result<Form, Fault> {
         let read = self.eval(&script(FORM))?;
         serde_json::from_value(read).map_err(|_| Fault::Refused)
@@ -846,6 +945,41 @@ impl Driver for Tab {
             }
         }
     }
+    /// One after another, each given time to settle: a list of lines may
+    /// bring the list of their machines. Then once more over all of them, to
+    /// see that a later one did not undo an earlier one.
+    fn conditions(&mut self, act: &Act<'_>, conditions: &[Condition]) -> Vec<bool> {
+        self.until = Instant::now() + act.limit;
+        let mut took = vec![false; conditions.len()];
+        for _ in 0..2 {
+            let mut moved = false;
+            for (took, condition) in took.iter_mut().zip(conditions) {
+                self.watch.before();
+                let put = self.put(act, condition).unwrap_or(0);
+                *took = put > 0;
+                if put == 2 {
+                    moved = true;
+                    self.settle();
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        took
+    }
+    fn seek(&mut self) -> Option<(&'static str, String)> {
+        self.until = Instant::now() + STEP;
+        let body = [bar::BAR, bar::SEEK].concat();
+        let told = self.eval(&script(&body)).ok()?;
+        let role = match told["role"].as_str()? {
+            "button" => "button",
+            "link" => "link",
+            _ => return None,
+        };
+        let name = click_watch::shown(told["name"].as_str()?);
+        (!name.is_empty()).then_some((role, name))
+    }
     fn notice(&mut self) -> Option<Notice> {
         self.until = Instant::now() + STEP;
         if let Some(dialog) = self.watch.dialog() {
@@ -911,7 +1045,7 @@ impl Driver for Tab {
     fn page(&mut self, full: bool) -> Option<Page> {
         self.until = Instant::now() + STEP;
         let read = if full {
-            self.eval(&script(READ))
+            self.eval(&script(&[bar::BAR, bar::TOLD, READ].concat()))
         } else {
             self.eval(LIGHT)
         };
@@ -1412,6 +1546,16 @@ impl Driver for Browser {
             acted => acted,
         }
     }
+    fn conditions(&mut self, act: &Act<'_>, conditions: &[Condition]) -> Vec<bool> {
+        match &mut self.held {
+            Some(held) if !minimised(&held.page) => held.tab.conditions(act, conditions),
+            _ => vec![false; conditions.len()],
+        }
+    }
+    fn seek(&mut self) -> Option<(&'static str, String)> {
+        let held = self.held.as_mut()?;
+        (!minimised(&held.page)).then(|| held.tab.seek()).flatten()
+    }
     fn notice(&mut self) -> Option<Notice> {
         self.held.as_mut()?.tab.notice()
     }
@@ -1834,14 +1978,14 @@ mod tests {
     #[test]
     fn a_page_is_kept_within_the_bounds_of_a_result() {
         let units = |text: &str| text.encode_utf16().count();
-        let wide: Vec<String> = (0..15)
+        let wide: Vec<String> = (0..30)
             .map(|n| format!("{n}{}", "가".repeat(100)))
             .collect();
         let table = |n: usize| {
             json!({
                 "caption": format!("{n}{}", "표".repeat(200)),
                 "head": wide,
-                "rows": vec![&wide; 130],
+                "rows": vec![&wide; 330],
                 "more": 7,
             })
         };
@@ -1849,7 +1993,11 @@ mod tests {
             "title": "제".repeat(130),
             "address": format!("https://a.example/{}", "p".repeat(400)),
             "headings": (0..30).map(|n| format!("제목 {n}")).collect::<Vec<_>>(),
-            "tables": (0..6).map(table).collect::<Vec<_>>(),
+            "tables": (0..8).map(table).collect::<Vec<_>>(),
+            "fields": (0..14).map(|n| json!({
+                "name": format!("{n}{}", "칸".repeat(50)), "kind": "list",
+                "value": "값".repeat(90), "options": vec!["항".repeat(50); 130],
+            })).collect::<Vec<_>>(),
             "text": "글".repeat(5000),
         });
         let page = bound(&read);
@@ -1857,17 +2005,24 @@ mod tests {
         assert_eq!(units(&page.address), 300);
         assert_eq!(page.headings.len(), 20);
         assert_eq!(page.headings[19], "제목 19");
-        assert_eq!(page.tables.len(), 4);
-        let last = &page.tables[3];
-        assert!(last.caption.starts_with('3') && units(&last.caption) == 120);
-        assert_eq!((last.head.len(), units(&last.head[11])), (12, 80));
-        assert_eq!(last.rows.len(), 100);
+        assert_eq!(page.tables.len(), TABLES);
+        let last = &page.tables[TABLES - 1];
+        assert!(last.caption.starts_with('5') && units(&last.caption) == 120);
+        assert_eq!(
+            (last.head.len(), units(&last.head[COLUMNS - 1])),
+            (COLUMNS, 80)
+        );
+        assert_eq!(last.rows.len(), ROWS);
         assert!(last
             .rows
             .iter()
-            .all(|row| row.len() == 12 && units(&row[11]) == 80));
+            .all(|row| row.len() == COLUMNS && units(&row[COLUMNS - 1]) == 80));
         // Rows the page left out, and rows left out here.
         assert_eq!(last.more, 37);
+        assert_eq!(page.fields.len(), FIELDS);
+        let field = &page.fields[FIELDS - 1];
+        assert!(field.name.starts_with("11") && units(&field.name) == 40);
+        assert_eq!((units(&field.value), field.options.len()), (80, OPTIONS));
         assert_eq!(units(&page.text), 4000);
         // A cut never ends before the bound, also inside a pair of units.
         let pairs = bound(&json!({"title": format!("a{}", "😀".repeat(80))}));
@@ -3212,7 +3367,8 @@ mod tests {
         let table = &page.tables[0];
         assert_eq!(table.caption, "설비별 실적");
         assert_eq!(table.head, ["설비", "수량"]);
-        assert_eq!((table.rows.len(), table.more), (100, 4));
+        // All of its rows, within a result's bound.
+        assert_eq!((table.rows.len(), table.more), (104, 0));
         assert_eq!(table.rows[99], ["프레스 100", "297"]);
         assert!(page.text.contains("1공장") && page.text.contains("안쪽 단추"));
         assert!(!page.text.contains("입력칸") && !page.text.contains("메모칸"));
@@ -3625,6 +3781,289 @@ mod tests {
         assert!(!view(app).docked);
         drop(docked);
         unseen("a login that is over");
+    }
+
+    /// A work report with a search bar of dates and lists, its heading in a
+    /// table of its own above rows that scroll, a table with a heading of
+    /// two rows, one whose cells span rows and one headed by plain cells; and
+    /// a month picked by year and month. Each request's line is kept.
+    fn bars() -> (u16, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let kept = asked.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let kept = kept.clone();
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_err() {
+                        return;
+                    }
+                    loop {
+                        let mut header = String::new();
+                        if reader.read_line(&mut header).is_err() || header.trim().is_empty() {
+                            break;
+                        }
+                    }
+                    let path = line.split(' ').nth(1).unwrap_or("/").to_owned();
+                    kept.lock().unwrap().push(path.clone());
+                    let query = |key: &str| {
+                        let (_, query) = path.split_once('?').unwrap_or(("", ""));
+                        query
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
+                            .unwrap_or_default()
+                            .to_owned()
+                    };
+                    let picked = |value: &str, wanted: &str| {
+                        if value == wanted {
+                            " selected"
+                        } else {
+                            ""
+                        }
+                    };
+                    let body = if path.starts_with("/bar") {
+                        let day = |key: &str| {
+                            Some(query(key))
+                                .filter(|v| !v.is_empty())
+                                .unwrap_or("2026-12-17".into())
+                        };
+                        let emp = query("emp");
+                        let people: &[&str] = if emp == "W03" {
+                            &["박가상", "박가상"]
+                        } else {
+                            &["김가상", "박가상", "박가상"]
+                        };
+                        let rows: String = people
+                            .iter()
+                            .enumerate()
+                            .map(|(n, who)| {
+                                format!(
+                                    "<tr><td>{}</td><td>{who}</td><td>{}</td></tr>",
+                                    n + 1,
+                                    100 + n
+                                )
+                            })
+                            .collect();
+                        format!(
+                            r##"<!doctype html><meta charset="utf-8"><title>작업일보현황</title>
+<div>생산 &gt; 생산관리 &gt; 작업일보현황</div>
+<form name="f" method="get" action="/bar"><table><tr>
+<th>작업일자</th><td><input name="sdate" value="{}" size="10" readonly> ~ <input name="edate" value="{}" size="10" readonly></td>
+<th>교대</th><td><select name="shift"><option value="">전체</option><option>주간</option><option>야간</option></select></td>
+<th>작업자</th><td><select name="emp"><option value="">전체</option><option value="W01"{}>김가상</option><option value="W03"{}>박가상</option></select></td>
+<td><a href="#" onclick="document.f.submit();return false;">검색</a> <input type="button" value="삭제" onclick="location.href='/gone'"></td>
+</tr></table></form>
+<table style="width:600px;table-layout:fixed"><tr><th>순번</th><th>작업자</th><th>생산수량</th><th style="width:17px"></th></tr></table>
+<div style="height:90px;overflow-y:scroll;width:600px"><table style="width:583px;table-layout:fixed">{rows}</table></div>
+<table><thead><tr><th rowspan="2">설비명</th><th colspan="2">주간</th><th colspan="2">야간</th></tr>
+<tr><th>생산수량</th><th>불량수량</th><th>생산수량</th><th>불량수량</th></tr></thead>
+<tbody><tr><td>CT-01</td><td>520</td><td>2</td><td>208</td><td>0</td></tr></tbody></table>
+<table><tr><td>설비</td><td>교대</td><td>생산수량</td></tr>
+<tr><td rowspan="2">DNC-01</td><td>주간</td><td>480</td></tr><tr><td>야간</td><td>192</td></tr></table>"##,
+                            day("sdate"),
+                            day("edate"),
+                            picked(&emp, "W01"),
+                            picked(&emp, "W03"),
+                        )
+                    } else if path.starts_with("/month") {
+                        let month = Some(query("m"))
+                            .filter(|m| !m.is_empty())
+                            .unwrap_or("12".into());
+                        let months: String = (1..=12)
+                            .map(|m| {
+                                format!("<option{}>{m}</option>", picked(&m.to_string(), &month))
+                            })
+                            .collect();
+                        format!(
+                            r##"<!doctype html><meta charset="utf-8"><title>월별 생산현황</title>
+<form method="get" action="/month">작업년월 <select name="y"><option>2025</option><option selected>2026</option><option>2027</option></select>년
+<select name="m">{months}</select>월 설비 <select name="eq"><option>전체</option><option>CT-01</option></select>
+<button type="submit">검색</button></form>
+<table><tr><td>순번</td><td>설비명</td><td>생산수량</td></tr>
+<tr><td>1</td><td>CT-01</td><td>13,478</td></tr><tr><td>2</td><td>DNC-01</td><td>23,019</td></tr></table>"##
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = reader.into_inner().write_all(reply.as_bytes());
+                });
+            }
+        });
+        (port, asked)
+    }
+
+    /// A search bar read, filled and searched in a window nobody sees.
+    fn search_bars(app: &AppHandle, root: &Path) {
+        let (port, asked) = bars();
+        let home = format!("http://127.0.0.1:{port}");
+        let _workspace = Window::builder(app, WORKSPACE)
+            .inner_size(1280., 832.)
+            .position(-30000., -30000.)
+            .decorations(false)
+            .skip_taskbar(true)
+            .visible(false)
+            .focused(false)
+            .build()
+            .unwrap();
+        let run = |address: String| Browser {
+            app: app.clone(),
+            address,
+            halt: Halt(Arc::new(|| false)),
+            folder: Some(root.join("profile")),
+            held: None,
+        };
+        let told = |fields: &[super::super::Field]| -> Vec<(String, String, String)> {
+            let one = |f: &super::super::Field| (f.name.clone(), f.kind.clone(), f.value.clone());
+            fields.iter().map(one).collect()
+        };
+        let own = |rows: &[(&str, &str, &str)]| -> Vec<(String, String, String)> {
+            let one =
+                |(a, b, c): &(&str, &str, &str)| (a.to_string(), b.to_string(), c.to_string());
+            rows.iter().map(one).collect()
+        };
+        let mut bar = run(format!("{home}/bar"));
+        assert_eq!(bar.open(), Acted::Done);
+        let read = bar.page(true).unwrap();
+        assert_eq!(
+            told(&read.fields),
+            own(&[
+                ("작업일자", "days", "2026-12-17 ~ 2026-12-17"),
+                ("교대", "list", "전체"),
+                ("작업자", "list", "전체"),
+            ])
+        );
+        assert_eq!(read.fields[2].options, ["전체", "김가상", "박가상"]);
+        // The table of the bar is no table of the result.
+        let heads: Vec<_> = read.tables.iter().map(|t| t.head.join(" | ")).collect();
+        assert_eq!(
+            heads,
+            [
+                "순번 | 작업자 | 생산수량",
+                "설비명 | 주간 생산수량 | 주간 불량수량 | 야간 생산수량 | 야간 불량수량",
+                "설비 | 교대 | 생산수량",
+            ]
+        );
+        assert_eq!(read.tables[0].rows.len(), 3);
+        assert_eq!(read.tables[1].rows, [["CT-01", "520", "2", "208", "0"]]);
+        assert_eq!(
+            read.tables[2].rows,
+            [["DNC-01", "주간", "480"], ["DNC-01", "야간", "192"]]
+        );
+        assert_eq!(bar.seek(), Some(("link", "검색".to_string())));
+        let search = Act {
+            find: Duration::from_secs(5),
+            ..act("link", "검색", None)
+        };
+        let conditions = [
+            Condition::Days {
+                from: "2026-12-18".into(),
+                to: "2026-12-18".into(),
+            },
+            Condition::Field {
+                name: "작업자".into(),
+                value: "박가상".into(),
+            },
+            Condition::Field {
+                name: "설비".into(),
+                value: "CT-01".into(),
+            },
+        ];
+        let began = Instant::now();
+        assert_eq!(bar.conditions(&search, &conditions), [true, true, false]);
+        eprintln!("three conditions: {:?}", began.elapsed());
+        assert_eq!(bar.step(&search), Acted::Done);
+        let read = bar.page(true).unwrap();
+        assert_eq!(read.fields[0].value, "2026-12-18 ~ 2026-12-18");
+        assert_eq!(read.fields[2].value, "박가상");
+        assert_eq!(read.tables[0].rows.len(), 2);
+        let lines = asked.lock().unwrap().clone();
+        assert!(
+            lines.contains(&"/bar?sdate=2026-12-18&edate=2026-12-18&shift=&emp=W03".into()),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.starts_with("/gone")), "{lines:?}");
+        drop(bar);
+
+        // A month by its year and month: a span within one month is one.
+        let mut month = run(format!("{home}/month"));
+        assert_eq!(month.open(), Acted::Done);
+        let read = month.page(true).unwrap();
+        assert_eq!(
+            told(&read.fields),
+            own(&[("작업년월", "days", "2026-12"), ("설비", "list", "전체")])
+        );
+        assert_eq!(read.tables[0].head, ["순번", "설비명", "생산수량"]);
+        assert_eq!(read.tables[0].rows.len(), 2);
+        let search = Act {
+            find: Duration::from_secs(5),
+            ..act("button", "검색", None)
+        };
+        let across = [Condition::Days {
+            from: "2026-10-31".into(),
+            to: "2026-11-01".into(),
+        }];
+        assert_eq!(month.conditions(&search, &across), [false]);
+        let november = [Condition::Days {
+            from: "2026-11-01".into(),
+            to: "2026-11-30".into(),
+        }];
+        assert_eq!(month.conditions(&search, &november), [true]);
+        assert_eq!(month.step(&search), Acted::Done);
+        let read = month.page(true).unwrap();
+        assert_eq!(read.fields[0].value, "2026-11");
+        let lines = asked.lock().unwrap().clone();
+        assert!(
+            lines.iter().any(|l| l.starts_with("/month?y=2026&m=11")),
+            "{lines:?}"
+        );
+    }
+
+    /// Run by name, alone, like the test below.
+    #[test]
+    #[ignore = "starts the FACTOR browser in a window that stays hidden"]
+    fn a_search_bar_is_read_filled_and_searched_in_a_hidden_window() {
+        let name = format!("factor-bars-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&root).unwrap();
+        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &root);
+        let app = tauri::Builder::default()
+            .any_thread()
+            .on_window_event(follow)
+            .build(tauri::generate_context!())
+            .unwrap();
+        struct End(AppHandle);
+        impl Drop for End {
+            fn drop(&mut self) {
+                self.0.exit(0);
+            }
+        }
+        let (end, folder) = (End(app.handle().clone()), root.clone());
+        let run = thread::spawn(move || search_bars(&end.0, &folder));
+        app.run_return(|_, event| {
+            if let RunEvent::ExitRequested {
+                api, code: None, ..
+            } = event
+            {
+                api.prevent_exit();
+            }
+        });
+        let outcome = run.join();
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&root).is_ok() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        if let Err(broke) = outcome {
+            std::panic::resume_unwind(broke);
+        }
     }
 
     /// Run by name, alone: it starts the browser of this app in a data

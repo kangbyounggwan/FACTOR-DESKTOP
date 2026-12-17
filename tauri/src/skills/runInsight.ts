@@ -21,20 +21,30 @@ type Dated = Pick<
   Head,
   "id" | "automationId" | "started" | "ended" | "reason" | "interrupted"
 >;
-type Current = Pick<Head, "id" | "automationId" | "started">;
+type Current = Pick<Head, "id" | "automationId" | "started" | "conditions">;
+// What a run looked for, as two runs are told alike: the days and entries
+// without whether a page took them.
+const lookedFor = (s: Pick<Head, "conditions">) =>
+  (s.conditions ?? [])
+    .map(({ met: _met, ...c }) => JSON.stringify(c, Object.keys(c).sort()))
+    .sort()
+    .join("\n");
 // The runs of the same automation that ended before this one began, the
-// latest first. A run the app was closed in the middle of is left out: its
-// pages may stop anywhere.
-export function earlierOf<T extends Dated>(
+// latest first, that looked for the same: a run by other days or other
+// people read other rows, which are no change. A run the app was closed in
+// the middle of is left out: its pages may stop anywhere.
+export function earlierOf<T extends Dated & Pick<Head, "conditions">>(
   sessions: readonly T[],
   current: Current,
 ): T[] {
+  const wanted = lookedFor(current);
   return sessions
     .filter(
       (s) =>
         s.id !== current.id &&
         s.automationId === current.automationId &&
         s.started < current.started &&
+        lookedFor(s) === wanted &&
         s.ended !== null &&
         s.reason !== null &&
         s.reason !== "interrupted" &&
@@ -281,6 +291,187 @@ export function figures(table: Table): Figure[] {
       });
   }
   return found;
+}
+
+// ── 특이점 ──
+// What stands out in a table of production, by the names of its columns:
+// the sums by shift, the rows whose defect rate stands well above the
+// table's, the rows that made nothing while others did, and the rows that
+// stood still. Rules only: no model reads the rows.
+export type Remark = {
+  kind: "shift" | "defect" | "idle" | "down";
+  text: string;
+};
+const madeWords = /생산수량|생산량|실적수량|양품수량|완성수량|생산실적|생산$/u;
+const badWords = /불량수량|불량량|불량수|불량$/u;
+const downWords = /비가동/u;
+const shiftWords = /교대|근무조|주야/u;
+const keyWords = /설비|작업자|라인|품번|품명|공정|기계|호기/u;
+const shifts = [
+  "주간",
+  "야간",
+  "오전",
+  "오후",
+  "1조",
+  "2조",
+  "3조",
+  "A조",
+  "B조",
+  "C조",
+];
+const remarksMost = 3;
+export function remarks(table: Table): Remark[] {
+  const head = table.head.map(compact);
+  const find = (words: RegExp, skip = -1) =>
+    head.findIndex(
+      (h, at) => at !== skip && words.test(h) && !/률|율|ppm|%/iu.test(h),
+    );
+  const rows = table.rows.filter((row) => !totalRow(row));
+  const value = (row: readonly string[], at: number) =>
+    at < 0 ? undefined : numberOf(row[at] ?? "")?.value;
+  const made = find(madeWords);
+  const bad = find(badWords, made);
+  const down = head.findIndex((h) => downWords.test(h));
+  const shift = head.findIndex((h) => shiftWords.test(h));
+  const keyAt = (() => {
+    const named = head.findIndex((h) => keyWords.test(h) && !idWords.test(h));
+    if (named >= 0) return named;
+    return head.findIndex(
+      (h, at) =>
+        !idWords.test(h) &&
+        rows.some((row) => cellOf(row, at) && !numberOf(row[at] ?? "")),
+    );
+  })();
+  const keyOf = (row: readonly string[]) =>
+    keyAt < 0
+      ? ""
+      : clip(squash(row[keyAt] ?? "").replace(/\s*\[.*\]$/u, ""), 24);
+  const out: Remark[] = [];
+  const sum = (list: readonly (readonly string[])[], at: number) =>
+    list.reduce((total, row) => total + (value(row, at) ?? 0), 0);
+  // Sums by shift: a column that names it, or columns headed 주간 · 야간.
+  const byShift = new Map<string, { made: number; bad: number }>();
+  if (shift >= 0 && made >= 0)
+    for (const row of rows) {
+      const name = squash(row[shift] ?? "");
+      if (!name) continue;
+      const kept = byShift.get(name) ?? { made: 0, bad: 0 };
+      kept.made += value(row, made) ?? 0;
+      kept.bad += value(row, bad) ?? 0;
+      byShift.set(name, kept);
+    }
+  else
+    for (const name of shifts) {
+      const of = (words: RegExp) =>
+        head.findIndex(
+          (h) =>
+            h.startsWith(compact(name)) && words.test(h.slice(name.length)),
+        );
+      const m = of(madeWords),
+        b = of(badWords);
+      if (m >= 0)
+        byShift.set(name, {
+          made: sum(rows, m),
+          bad: b >= 0 ? sum(rows, b) : 0,
+        });
+    }
+  if (byShift.size > 1 && byShift.size <= 6) {
+    const parts = [...byShift].map(([name, s]) => name + " " + n(s.made));
+    const bads = [...byShift].filter(([, s]) => s.bad > 0);
+    out.push({
+      kind: "shift",
+      text:
+        "교대별 생산 · " +
+        parts.join(" · ") +
+        (bads.length
+          ? " · 불량 " +
+            [...byShift].map(([name, s]) => name + " " + n(s.bad)).join(" · ")
+          : ""),
+    });
+  }
+  if (made >= 0) {
+    const counted = rows
+      .map((row) => ({
+        key: keyOf(row),
+        made: value(row, made),
+        bad: value(row, bad),
+      }))
+      .filter((r) => r.made !== undefined);
+    // Defects per million made, of the rows that made enough to tell.
+    if (bad >= 0) {
+      const total = counted.reduce((t, r) => t + (r.made ?? 0), 0);
+      const wrong = counted.reduce((t, r) => t + (r.bad ?? 0), 0);
+      const overall = total ? (wrong / total) * 1e6 : 0;
+      const high = counted
+        .filter((r) => (r.made ?? 0) > 0 && (r.bad ?? 0) >= 2)
+        .map((r) => ({ ...r, ppm: ((r.bad ?? 0) / (r.made ?? 1)) * 1e6 }))
+        .filter((r) => overall > 0 && r.ppm >= overall * 1.5)
+        .sort((a, b) => b.ppm - a.ppm)
+        .slice(0, remarksMost);
+      if (high.length)
+        out.push({
+          kind: "defect",
+          text:
+            "불량률 높음 · " +
+            high
+              .map(
+                (r) =>
+                  (r.key || "행") +
+                  " " +
+                  n(Math.round(r.ppm)) +
+                  " PPM(" +
+                  n(r.bad ?? 0) +
+                  "/" +
+                  n(r.made ?? 0) +
+                  ")",
+              )
+              .join(" · ") +
+            " · 전체 " +
+            n(Math.round(overall)) +
+            " PPM",
+        });
+    }
+    // Rows that made nothing while others made something.
+    const idle = counted.filter((r) => r.made === 0);
+    if (idle.length && idle.length < counted.length) {
+      const names = idle.map((r) => r.key).filter(Boolean);
+      out.push({
+        kind: "idle",
+        text:
+          "생산 없음 " +
+          n(idle.length) +
+          "건" +
+          (names.length
+            ? " · " +
+              names.slice(0, 5).join(" · ") +
+              (names.length > 5 ? " 외 " + n(names.length - 5) : "")
+            : ""),
+      });
+    }
+  }
+  if (down >= 0) {
+    const still = rows
+      .map((row) => ({
+        key: keyOf(row),
+        down: value(row, down) ?? 0,
+        text: squash(row[down] ?? ""),
+      }))
+      .filter((r) => r.down > 0)
+      .sort((a, b) => b.down - a.down);
+    if (still.length)
+      out.push({
+        kind: "down",
+        text:
+          "비가동 " +
+          n(still.length) +
+          "건 · " +
+          still
+            .slice(0, remarksMost)
+            .map((r) => (r.key || "행") + " " + r.text)
+            .join(" · "),
+      });
+  }
+  return out;
 }
 
 // ── Comparison ──

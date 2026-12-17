@@ -50,6 +50,8 @@ const {
   limits,
   useCapture,
   targetSchema,
+  recorded,
+  placed,
 } = module.exports;
 
 const press = (at, over = {}) => ({
@@ -85,6 +87,8 @@ const made = (action, at, role = "button", name = "조회") => ({
 });
 const page = "https://mes.example.invalid/equipment/list";
 const chrome = { file: "chrome.exe", name: "Google Chrome" };
+const excel = { file: "EXCEL.EXE", name: "Microsoft Excel" };
+const erp = { file: "erp.exe", name: "사내 ERP" };
 
 test("클릭은 컨트롤 종류에 맞는 단계 이름이 된다", () => {
   for (const [role, left, right] of [
@@ -218,6 +222,11 @@ test("컨트롤 id · 페이지 주소 · 프로그램은 규칙에 맞는 값�
     parseReply({ watching: true, events: [full], program: chrome }),
     { watching: true, events: [full], program: chrome },
   );
+  // Over the whole PC each press names its program.
+  const whole = heard({ name: "저장", program: excel });
+  assert.deepEqual(parseReply({ watching: true, events: [whole] }).events, [
+    whole,
+  ]);
   // A value outside its rule is left out alone. The press is kept.
   for (const [key, bad] of [
     ["id", ""],
@@ -258,6 +267,18 @@ test("컨트롤 id · 페이지 주소 · 프로그램은 규칙에 맞는 값�
     }).events[0].address.length,
     300,
   );
+  for (const bad of [
+    { file: "C:\\Office\\EXCEL.EXE", name: "Excel" },
+    { file: "EXCEL.EXE", name: " " },
+    "EXCEL.EXE",
+  ]) {
+    const { events } = parseReply({
+      watching: true,
+      events: [{ ...whole, program: bad }],
+    });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].program, undefined);
+  }
   // A program outside its rule is no program. The events are kept.
   for (const bad of [
     { file: "chrome.exe" },
@@ -549,6 +570,75 @@ test("왼쪽 클릭으로 만든 단계만 누른 컨트롤을 간직한다", ()
   assert.deepEqual(skillSchema.parse(order).steps, order.steps);
 });
 
+test("PC 전체 기록은 프로그램이 바뀐 단계에 이름을 붙이고 누른 프로그램을 간직한다", () => {
+  const clicks = [
+    press(1, { name: "저장", program: excel }),
+    press(2, { program: { ...excel, file: "excel.exe" } }),
+    press(3, { name: "발주 등록", program: erp }),
+    press(5, { role: "item", name: "", hint: "㈜대한베어링", program: erp }),
+    press(7, { button: "right", name: "저장", program: excel }),
+  ];
+  const { steps } = tidy({ clicks });
+  assert.deepEqual(
+    steps.map((s) => s.action),
+    [
+      "‘Microsoft Excel’에서 ‘저장’ 버튼 클릭",
+      "‘조회’ 버튼 클릭",
+      "‘사내 ERP’에서 ‘발주 등록’ 버튼 클릭",
+      "",
+      "‘Microsoft Excel’에서 ‘저장’ 버튼 우클릭",
+    ],
+  );
+  assert.deepEqual(steps[2].event, {
+    role: "button",
+    name: "발주 등록",
+    program: erp,
+  });
+  // A right click is never pressed again, so it keeps no control.
+  assert.equal(steps[4].event, undefined);
+  assert.deepEqual(recorded(clicks), { kind: "program", program: excel });
+  // A recording of one window names its program once and not by step.
+  const one = tidy({ clicks: [press(1)] }).steps[0];
+  assert.equal(one.action, "‘조회’ 버튼 클릭");
+  assert.equal(one.event.program, undefined);
+  assert.equal(placed("", excel), "");
+  // The reviewer names an unnamed step before the skill is saved.
+  const named = steps.filter((s) => s.action);
+  const skill = {
+    ...templates[0],
+    id: "s-pc",
+    steps: named,
+    target: recorded(clicks),
+  };
+  assert.ok(skillSchema.safeParse(skill).success);
+  named[0].event.program = { file: "C:\\Office\\EXCEL.EXE", name: "Excel" };
+  assert.equal(skillSchema.safeParse(skill).success, false);
+});
+
+test("작업 표시줄로 프로그램을 바꾼 화면 전환은 단계로 남기지 않는다", () => {
+  const clicks = [
+    press(10, { program: excel }),
+    press(20, { name: "발주 등록", program: erp }),
+    press(40, { name: "저장", program: erp }),
+  ];
+  // Before the first press, on the way to another program, and inside one.
+  const scenes = [4, 16, 30];
+  const { steps, summary } = tidy({ clicks, scenes });
+  assert.deepEqual(
+    steps.map((s) => [s.from, s.at]),
+    [
+      ["click", 10],
+      ["click", 20],
+      ["scene", 30],
+      ["click", 40],
+    ],
+  );
+  assert.equal(summary.scenes, 3);
+  // A recording of one window has no other program to go to.
+  const plain = clicks.map(({ program, ...click }) => click);
+  assert.equal(tidy({ clicks: plain, scenes }).steps.length, 6);
+});
+
 test("단계는 50개까지 정리하고 제외한 수를 알린다", () => {
   const clicks = Array.from({ length: 55 }, (_, i) =>
     press(i * 3, {
@@ -692,7 +782,10 @@ test("단계마다 그때의 화면 이름을 붙이고 민감한 제목은 도�
 // A recorded window without a browser: fake media, a clock the test moves,
 // and a watcher that answers from a queue.
 const settle = () => new Promise((done) => setImmediate(done));
-function rig(t, { label = "window:66666:0", attach = true } = {}) {
+function rig(
+  t,
+  { label = "window:66666:0", attach = true, surface = "window" } = {},
+) {
   let now = 50_000,
     shade = 0,
     result;
@@ -717,7 +810,7 @@ function rig(t, { label = "window:66666:0", attach = true } = {}) {
     stop() {
       this.stopped = true;
     },
-    getSettings: () => ({ displaySurface: "window" }),
+    getSettings: () => ({ displaySurface: surface }),
   };
   const stream = {
     getTracks: () => [track],
@@ -1226,6 +1319,53 @@ test("동작만 기록할 때는 클릭 기록을 켜지 않는다", async (t) =
     ],
   );
   assert.equal(r.result().url, "");
+});
+
+test("PC 전체는 영상 없이도 모든 프로그램의 클릭을 기록한다", async (t) => {
+  const r = rig(t);
+  await r.capture.start("document", "구매", "월 발주", false, "desktop");
+  await settle();
+  assert.deepEqual(r.calls, ["start desktop"]);
+  assert.equal(r.capture.state.scope, "desktop");
+  assert.equal(r.capture.state.watching, true);
+  r.queue.push(
+    heard({ name: "저장", program: excel }),
+    heard({ name: "발주 등록", program: erp }),
+  );
+  await r.advance(800);
+  r.capture.stop();
+  await settle();
+  const { skill, url } = r.result();
+  assert.deepEqual(skill.target, { kind: "program", program: excel });
+  assert.deepEqual(
+    skill.steps.map((s) => s.event.program.file),
+    ["EXCEL.EXE", "erp.exe"],
+  );
+  assert.equal(url, "");
+});
+
+test("PC 전체 녹화는 모니터 화면에서 시작한다", async (t) => {
+  const r = rig(t, { label: "screen:0:0", surface: "monitor" });
+  await r.capture.start("document", "구매", "월 발주", true, "desktop");
+  await settle();
+  assert.deepEqual(r.calls, ["start desktop"]);
+  assert.equal(r.capture.state.phase, "recording");
+});
+
+test("PC 전체 녹화에 창을 고르면 모니터를 고르도록 알린다", async (t) => {
+  const r = rig(t);
+  await r.capture.start("document", "구매", "월 발주", true, "desktop");
+  await settle();
+  assert.deepEqual(r.calls, []);
+  assert.equal(r.capture.state.phase, "idle");
+  assert.match(r.capture.state.error, /모니터 화면을 선택/);
+});
+
+test("창 녹화에 모니터를 고르면 창 하나를 고르도록 알린다", async (t) => {
+  const r = rig(t, { surface: "monitor" });
+  await begin(r);
+  assert.deepEqual(r.calls, []);
+  assert.match(r.capture.state.error, /창 하나만 선택/);
 });
 
 test("화면을 떠나면 녹화와 클릭 기록을 함께 정리한다", async (t) => {

@@ -710,6 +710,9 @@ def native(folder, auth_port, ok_file=None, unified=None):
                 return r.json()["id"] if r.status_code == 200 else None
 
     if not ok_file:
+        import check_metis
+        from desktop_metis import compile_review
+
         make_app, compile_personal = create_app, compile_graph
         if unified:
             import secrets
@@ -731,6 +734,7 @@ def native(folder, auth_port, ok_file=None, unified=None):
             from app.unified import install_platform
             from app.desktop_chat.common_chat import create_app as make_app
             from app.desktop_chat.common_chat_graph import compile_graph as compile_personal
+            from app.desktop_chat.desktop_metis import compile_review
 
         tasks, postgres = None, None
         if "FACTOR_FIXTURE_SITE_KEY" in os.environ:
@@ -749,7 +753,10 @@ def native(folder, auth_port, ok_file=None, unified=None):
 
                 tasks = Schedules(os.environ.pop("FACTOR_FIXTURE_DB"), master, sites)
         try:
-            api = make_app(FixtureIssuer(), compile_personal(simulated([]), "test"), tasks=tasks)
+            api = make_app(
+                FixtureIssuer(), compile_personal(simulated([]), "test"), tasks=tasks,
+                metis=compile_review(check_metis.Stub(), DEFAULT_MODEL),
+            )
             if unified:
                 host = FastAPI()
                 host.include_router(report_router, prefix="/api/chat")

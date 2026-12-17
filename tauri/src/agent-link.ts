@@ -17,61 +17,8 @@ import {
 export type AgentTool = "claude" | "codex";
 export type ClaudePlan =
   "pro" | "max" | "max5x" | "max20x" | "team" | "enterprise";
-/** The models a Claude answer may ask for, by Claude Code's own aliases. */
-/** The models a Claude answer may ask for, by their full names: the same
- * closed list the Rust side takes. */
-export type ClaudeModel =
-  | "claude-opus-5-5"
-  | "claude-fable-5-2"
-  | "claude-sonnet-5-5"
-  | "claude-haiku-5-5"
-  | "claude-fable-5-1"
-  | "claude-haiku-4-5";
-export type ClaudeModelInfo = {
-  id: ClaudeModel;
-  label: string;
-  detail: string;
-  /** Takes an effort level; Haiku 4.5 does not. */
-  effort: boolean;
-};
-export const claudeModels: ClaudeModelInfo[] = [
-  {
-    id: "claude-opus-5-5",
-    label: "Opus 5.5",
-    detail: "깊은 분석 · 기본",
-    effort: true,
-  },
-  {
-    id: "claude-fable-5-2",
-    label: "Fable 5.2",
-    detail: "가장 강한 모델 · 사용 한도 작음",
-    effort: true,
-  },
-  {
-    id: "claude-sonnet-5-5",
-    label: "Sonnet 5.5",
-    detail: "빠른 업무 답변",
-    effort: true,
-  },
-  {
-    id: "claude-haiku-5-5",
-    label: "Haiku 5.5",
-    detail: "짧은 답변 · 가장 빠름",
-    effort: true,
-  },
-  {
-    id: "claude-fable-5-1",
-    label: "Fable 5.1",
-    detail: "이전 Fable",
-    effort: true,
-  },
-  {
-    id: "claude-haiku-4-5",
-    label: "Haiku 4.5",
-    detail: "이전 Haiku · 생각 수준 없음",
-    effort: false,
-  },
-];
+import { claudeModels, type ClaudeModel } from "./claude-models";
+export { claudeModels, type ClaudeModel, type ClaudeModelInfo } from "./claude-models";
 /** How much Claude thinks before it answers, as Claude Code's --effort
  * names the levels. */
 export type ClaudeEffort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -524,11 +471,13 @@ export function runItem(
       title: page.title,
       address: placeOf(page.address),
       headings: [...page.headings],
-      tables: page.tables.map((table) => ({
+      // A record keeps more of a page than a session takes: the first four
+      // tables, twelve columns and a hundred rows of each go.
+      tables: page.tables.slice(0, 4).map((table) => ({
         caption: table.caption,
-        head: [...table.head],
-        rows: table.rows.map((row) => [...row]),
-        more: table.more,
+        head: table.head.slice(0, 12),
+        rows: table.rows.slice(0, 100).map((row) => row.slice(0, 12)),
+        more: table.more + Math.max(0, table.rows.length - 100),
       })),
       text: page.text,
     })),
@@ -825,7 +774,9 @@ export function createClaudeChat(generation: number) {
     stop: (id: string) =>
       invoke<void>("agent_chat_stop", { generation, id }).then(() => {}),
     async ask(
-      turn: { id: string; question: string },
+      // `share`: the run whose result goes with the question, once the user
+      // allows it in FACTOR's Windows prompt.
+      turn: { id: string; question: string; share?: string },
       conversation: string,
       delta: (text: string) => void,
       // `reads`: company data on for this answer; `read` gets each read.
@@ -848,6 +799,7 @@ export function createClaudeChat(generation: number) {
           text?: unknown;
           calls?: unknown;
           unread?: unknown;
+          unshared?: unknown;
         } | null>("agent_chat", {
           generation,
           input: {
@@ -857,6 +809,9 @@ export function createClaudeChat(generation: number) {
             model: pick.model.id,
             effort: pick.effort,
             ...(options.reads ? { data: true } : {}),
+            ...(turn.share
+              ? { run: turn.share, offset: -new Date().getTimezoneOffset() }
+              : {}),
           },
           sink,
         });
@@ -869,8 +824,13 @@ export function createClaudeChat(generation: number) {
             const event = readEvent({ tool });
             if (event) options.read?.(event);
           }
-        // Claude Code could not start FACTOR's server: nothing was read.
-        return reply?.unread === true ? { text, unread: true } : { text };
+        // Claude Code could not start FACTOR's server: nothing was read. The
+        // user did not let the run's result go with the question.
+        return {
+          text,
+          ...(reply?.unread === true ? { unread: true } : {}),
+          ...(reply?.unshared === true ? { unshared: true } : {}),
+        };
       } finally {
         active = false;
       }
