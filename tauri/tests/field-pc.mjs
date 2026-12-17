@@ -164,13 +164,11 @@ try {
     page.locator(".sidebar-bottom").getByTestId("settings"),
   ).toBeVisible();
   await expect(page.locator(".top").getByTestId("settings")).toHaveCount(0);
-  await id("open-calculator").click();
-  await page.getByPlaceholder("목표 입력").fill("1000");
-  await page.getByPlaceholder("실적 입력").fill("783");
-  await page.locator("form.calc button.primary").click();
-  await expect(page.locator("form.calc .result")).toContainText("78.3%");
-  await page.keyboard.press("Escape");
-  await id("composer-plugins").click();
+  // The composer keeps only its source menu: no tools, skills or calculator.
+  for (const gone of ["composer-plugins", "composer-skills", "open-calculator"])
+    await expect(id(gone)).toHaveCount(0);
+  await id("chat-source").click();
+  await id("chat-source-manage").click();
   await expect(page.locator("#workspace-nav.settings-side")).toHaveCount(1);
   await expect(page.locator(".sidebar, #workspace-panel")).toHaveCount(0);
   await expect(id("toggle-right")).toHaveCount(0);

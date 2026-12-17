@@ -12,14 +12,25 @@ import {
   Repeat,
   X,
 } from "@lucide/vue";
-import { maxTitle, taskTitle, type Todo, type TodayState } from "./today";
-const props = defineProps<{ state: TodayState; cloud: boolean }>();
+import {
+  maxTitle,
+  pastSlot,
+  taskTitle,
+  type Todo,
+  type TodayState,
+} from "./today";
+const props = defineProps<{
+  state: TodayState;
+  suggestions?: string[];
+  web?: boolean;
+}>();
 const {
   items,
   pending,
   completed,
   draft,
   draftTime,
+  draftDate,
   draftDaily,
   dateLabel,
   day,
@@ -44,47 +55,94 @@ const editing = ref("");
 const text = ref("");
 const editTime = ref("");
 const editDaily = ref(false);
+const editDate = ref("");
+let editFrom = "";
+const dateField = ref<HTMLInputElement>();
 const editIssue = ref("");
 const deleting = ref("");
 const expanded = ref(true);
 const quickOpen = ref(true);
 const flash = ref("");
 const needTime = "매일 반복은 시간을 정해 주세요.";
+const pastDate = "매일 반복의 시작일은 오늘 이후로 정해 주세요.";
 const suggestions = computed(() =>
-  (props.cloud
-    ? ["생산 목표와 실적 비교", "업무 자료 정리", "회의 내용 정리"]
-    : ["오늘 생산 실적 확인", "발행된 보고서 검토", "교대 인수인계 정리"]
-  ).filter((title) => !items.value.some((item) => item.title === title)),
+  (props.suggestions ?? [])
+    .filter((title) => !items.value.some((item) => item.title === title))
+    .slice(0, 3),
 );
 // A repeat created after today's time has passed starts tomorrow: it stays in
 // state.pending but is not part of today's work or its numbers.
-const startsLater = (item: Todo) => item.daily && item.firstOn > day.value;
+// So does anything dated after today, such as a plan made in the chat.
+const startsLater = (item: Todo) => item.firstOn > day.value;
 const active = computed(() => pending.value.filter((t) => !startsLater(t)));
 const upcoming = computed(() => pending.value.filter(startsLater));
 const total = computed(() => active.value.length + completed.value.length);
 const groups = computed(() => [
   { key: "pending", title: "할 일", list: active.value },
-  { key: "upcoming", title: "내일부터", list: upcoming.value },
+  { key: "upcoming", title: "예정", list: upcoming.value },
   { key: "done", title: "완료", list: completed.value },
 ]);
-const hasDaily = computed(() => items.value.some((item) => item.daily));
+const nextDay = computed(() => {
+  const [y, m, d] = day.value.split("-").map(Number);
+  const next = new Date(y, m - 1, d + 1);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return (
+    next.getFullYear() +
+    "-" +
+    two(next.getMonth() + 1) +
+    "-" +
+    two(next.getDate())
+  );
+});
+function dateText(date: string) {
+  if (!date || date === day.value) return "오늘";
+  if (date === nextDay.value) return "내일";
+  const [y, m, d] = date.split("-").map(Number);
+  if (!y || !m || !d) return date;
+  const text = m + "/" + d;
+  return y === Number(day.value.slice(0, 4)) ? text : y + "/" + text;
+}
+// A dated row always names its day, even when it has no time.
+const dayOfItem = (item: Todo) => when(item) || dateText(item.firstOn);
+// Dated records keep the original date, including days before today.
+const kept = (time: string, daily: boolean, date: string) =>
+  daily || !!time || (!!date && date !== day.value);
+const recording = computed(
+  () =>
+    !draftDaily.value &&
+    pastSlot(draftDate.value, draftTime.value, props.state.now.value),
+);
+const recordHint = "지난 일정은 알림 없이 완료로 기록됩니다.";
+function pick(input?: HTMLInputElement | null) {
+  try {
+    input?.showPicker();
+  } catch {
+    input?.focus();
+  }
+}
 const clock = () => new Date().toTimeString().slice(0, 5);
-const scopeHint = computed(
-  () => "이 PC의 " + scopeLabel.value + "에 저장 · 공용 계정이면 함께 보입니다",
+const scopeHint = computed(() =>
+  props.state.shared?.value
+    ? "연결된 두 계정에 함께 저장됩니다."
+    : props.web
+      ? scopeLabel.value + "에 저장됩니다."
+      : "이 PC의 " + scopeLabel.value + "에 저장 · 공용 계정이면 함께 보입니다",
 );
 const lateHint = "지난 시각이라 내일부터 알립니다.";
 function clearEdit() {
   editing.value = deleting.value = text.value = editIssue.value = "";
   editTime.value = "";
   editDaily.value = false;
+  editDate.value = editFrom = "";
 }
 watch(day, () => {
   clearEdit();
   info.value = issue.value = "";
   expanded.value = true;
+  if (draftDate.value === day.value) draftDate.value = "";
 });
 watch(
-  [draft, draftTime, draftDaily],
+  [draft, draftTime, draftDaily, draftDate],
   () => {
     issue.value = "";
     info.value = "";
@@ -113,11 +171,24 @@ async function submit(title?: string) {
     timeField.value?.focus();
     return;
   }
+  if (draftDaily.value && draftDate.value && draftDate.value < day.value) {
+    issue.value = pastDate;
+    dateField.value?.focus();
+    return;
+  }
   if (draftDaily.value && loading.value) {
     issue.value = "저장된 할 일을 불러온 뒤 다시 추가해 주세요.";
     return;
   }
-  const error = add(title ?? draft.value, draftTime.value, draftDaily.value);
+  const record =
+    !draftDaily.value && pastSlot(draftDate.value, draftTime.value, new Date());
+  const error = add(
+    title ?? draft.value,
+    draftTime.value,
+    draftDaily.value,
+    draftDate.value || undefined,
+    record,
+  );
   if (error) {
     issue.value = error;
     field.value?.focus();
@@ -126,8 +197,12 @@ async function submit(title?: string) {
   if (title === undefined) draft.value = "";
   draftTime.value = "";
   draftDaily.value = false;
+  draftDate.value = "";
   issue.value = "";
-  info.value = "할 일을 추가했습니다.";
+  info.value = record
+    ? "알림 없이 완료로 기록했습니다."
+    : "할 일을 추가했습니다.";
+  if (record) expanded.value = true;
   await nextTick();
   box.value?.scrollTo({ top: 0 });
   field.value?.focus({ preventScroll: true });
@@ -160,12 +235,20 @@ async function focusTask(id: string) {
   flashTimer = setTimeout(() => (flash.value = ""), 1600);
   await focusRow(id, editing.value === id ? "textarea" : "input");
 }
-defineExpose({ fromQuestion, focusTask });
+defineExpose({
+  fromQuestion,
+  focusTask,
+  focusInput: () => field.value?.focus(),
+});
 function begin(item: Todo) {
   clearEdit();
   text.value = item.title;
   editTime.value = item.time;
   editDaily.value = item.daily;
+  editDate.value = editFrom =
+    startsLater(item) || (!item.daily && item.firstOn < day.value)
+      ? item.firstOn
+      : "";
   editing.value = item.id;
   void focusRow(item.id, "textarea");
 }
@@ -184,7 +267,19 @@ function commit(id: string) {
     void focusRow(id, "input[type=time]");
     return;
   }
-  editIssue.value = rename(id, text.value, editTime.value, editDaily.value);
+  if (editDaily.value && editDate.value && editDate.value < day.value) {
+    editIssue.value = pastDate;
+    void focusRow(id, "input[type=date]");
+    return;
+  }
+  // An untouched date is not sent; a cleared one is sent as "".
+  editIssue.value = rename(
+    id,
+    text.value,
+    editTime.value,
+    editDaily.value,
+    editDate.value === editFrom ? undefined : editDate.value,
+  );
   if (editIssue.value) {
     void focusRow(id, "textarea");
     return;
@@ -226,6 +321,7 @@ function enter(e: KeyboardEvent, fn: () => void) {
   <aside
     ref="box"
     class="today-panel"
+    :class="{ browser: web }"
     aria-labelledby="today-title"
     data-testid="today-tasks"
     :aria-busy="loading"
@@ -235,7 +331,9 @@ function enter(e: KeyboardEvent, fn: () => void) {
       <time :datetime="day"
         ><CalendarDays :size="15" aria-hidden="true" />{{ dateLabel }}</time
       >
+      <slot name="close" />
     </header>
+    <slot name="sync" />
     <div class="storage" v-if="storageIssue" role="alert">
       <span>{{ storageIssue }}</span>
       <button type="button" data-testid="today-retry" @click="retry()">
@@ -257,7 +355,7 @@ function enter(e: KeyboardEvent, fn: () => void) {
         aria-label="오늘 할 일 완료"
       />
     </div>
-    <form class="create" @submit.prevent="submit()">
+    <form class="create" novalidate @submit.prevent="submit()">
       <div class="create-main">
         <input
           ref="field"
@@ -288,8 +386,39 @@ function enter(e: KeyboardEvent, fn: () => void) {
           <Plus :size="18" aria-hidden="true" />
         </button>
       </div>
-      <div class="schedule" :class="{ set: !!draftTime || draftDaily }">
-        <label class="schedule-label" for="todo-time-field">알림</label>
+      <div class="schedule" :class="{ set: !!draftTime }">
+        <label class="schedule-label sr-only" for="todo-time-field">알림</label>
+        <span class="date" :class="{ set: !!draftDate }">
+          <CalendarDays :size="13" aria-hidden="true" />{{
+            dateText(draftDate)
+          }}
+          <input
+            ref="dateField"
+            type="date"
+            data-testid="todo-date"
+            aria-label="날짜"
+            :title="'날짜 · ' + dateText(draftDate)"
+            :min="draftDaily ? day : undefined"
+            v-model="draftDate"
+            :aria-invalid="issue === pastDate"
+            :aria-describedby="issue === pastDate ? 'todo-issue' : undefined"
+            @click="pick(dateField)"
+            @keydown.enter="enter($event, () => submit())"
+          />
+        </span>
+        <button
+          v-if="draftDate"
+          type="button"
+          class="clear-time"
+          aria-label="날짜 지우기"
+          title="날짜 지우기 (오늘)"
+          @click="
+            draftDate = '';
+            dateField?.focus();
+          "
+        >
+          <X :size="13" aria-hidden="true" />
+        </button>
         <input
           ref="timeField"
           id="todo-time-field"
@@ -303,7 +432,7 @@ function enter(e: KeyboardEvent, fn: () => void) {
           :aria-describedby="
             issue === needTime
               ? 'todo-issue'
-              : draftDaily
+              : kept(draftTime, draftDaily, draftDate)
                 ? 'todo-scope'
                 : undefined
           "
@@ -335,15 +464,22 @@ function enter(e: KeyboardEvent, fn: () => void) {
         </label>
       </div>
       <p
-        v-if="draftDaily"
+        v-if="kept(draftTime, draftDaily, draftDate)"
         id="todo-scope"
         class="scope"
         data-testid="today-scope"
       >
         {{ scopeHint }}
-        <span v-if="draftTime && draftTime < clock()" class="late">{{
-          lateHint
+        <span v-if="recording" class="late" data-testid="todo-record-hint">{{
+          recordHint
         }}</span>
+        <span
+          v-if="
+            draftDaily && draftDate <= day && draftTime && draftTime < clock()
+          "
+          class="late"
+          >{{ lateHint }}</span
+        >
       </p>
     </form>
     <small
@@ -362,7 +498,7 @@ function enter(e: KeyboardEvent, fn: () => void) {
         :class="group.key"
       >
         <h3 v-if="group.key === 'upcoming'" class="group-title plain">
-          내일부터 {{ group.list.length }}개
+          예정 {{ group.list.length }}개
         </h3>
         <button
           type="button"
@@ -386,6 +522,7 @@ function enter(e: KeyboardEvent, fn: () => void) {
             <form
               v-if="editing === item.id"
               class="editing"
+              novalidate
               @submit.prevent="commit(item.id)"
             >
               <textarea
@@ -398,6 +535,36 @@ function enter(e: KeyboardEvent, fn: () => void) {
                 @keydown.esc.prevent="cancel(item.id)"
               ></textarea>
               <div class="schedule set" @keydown.esc.prevent="cancel(item.id)">
+                <span class="date" :class="{ set: !!editDate }">
+                  <CalendarDays :size="13" aria-hidden="true" />{{
+                    dateText(editDate)
+                  }}
+                  <input
+                    type="date"
+                    data-testid="edit-todo-date"
+                    aria-label="날짜 수정"
+                    :title="'날짜 · ' + dateText(editDate)"
+                    :min="editDaily ? day : undefined"
+                    v-model="editDate"
+                    :aria-invalid="editIssue === pastDate"
+                    @click="pick($event.currentTarget as HTMLInputElement)"
+                    @input="editIssue = ''"
+                    @keydown.enter="enter($event, () => commit(item.id))"
+                  />
+                </span>
+                <button
+                  v-if="editDate"
+                  type="button"
+                  class="clear-time"
+                  aria-label="날짜 지우기"
+                  title="날짜 지우기 (오늘)"
+                  @click="
+                    editDate = '';
+                    editIssue = '';
+                  "
+                >
+                  <X :size="13" aria-hidden="true" />
+                </button>
                 <input
                   type="time"
                   data-testid="edit-todo-time"
@@ -434,8 +601,26 @@ function enter(e: KeyboardEvent, fn: () => void) {
                   <Repeat :size="13" aria-hidden="true" />매일
                 </label>
               </div>
-              <p v-if="editDaily && !item.daily" class="scope">
+              <p
+                v-if="
+                  kept(editTime, editDaily, editDate) &&
+                  !kept(item.time, item.daily, item.firstOn)
+                "
+                class="scope"
+              >
                 {{ scopeHint }}
+              </p>
+              <p
+                v-if="
+                  !editDaily &&
+                  (editDate !== editFrom ||
+                    editTime !== item.time ||
+                    item.daily) &&
+                  pastSlot(editDate, editTime, state.now.value)
+                "
+                class="scope"
+              >
+                {{ recordHint }}
               </p>
               <p v-if="editIssue" role="alert">{{ editIssue }}</p>
               <div class="actions">
@@ -469,7 +654,7 @@ function enter(e: KeyboardEvent, fn: () => void) {
                 <span
                   v-if="group.key === 'upcoming'"
                   class="mark"
-                  title="내일부터 시작하는 반복 일정"
+                  :title="item.daily ? '시작 전인 반복 일정' : '예정된 일정'"
                   ><CalendarClock :size="16" aria-hidden="true" /><span
                     class="sr-only"
                     >예정</span
@@ -496,7 +681,23 @@ function enter(e: KeyboardEvent, fn: () => void) {
                     item.title
                   }}</span>
                   <span
-                    v-if="item.time || item.daily || when(item)"
+                    v-if="group.key === 'upcoming'"
+                    class="task-meta"
+                    :id="'todo-meta-' + item.id"
+                  >
+                    <span class="when" data-testid="todo-date-label"
+                      >{{ dayOfItem(item)
+                      }}<template v-if="item.daily">부터</template></span
+                    >
+                    <time v-if="item.time" :datetime="item.time">{{
+                      item.time
+                    }}</time>
+                    <span v-if="item.daily" class="repeat" title="매일 반복"
+                      ><Repeat :size="11" aria-hidden="true" />매일</span
+                    >
+                  </span>
+                  <span
+                    v-else-if="item.time || item.daily || when(item)"
                     class="task-meta"
                     :id="'todo-meta-' + item.id"
                   >
@@ -557,22 +758,37 @@ function enter(e: KeyboardEvent, fn: () => void) {
           class="add-suggestion"
           type="button"
           :key="item"
+          :disabled="!!draft.trim() || saving || loading"
           @click="submit(item)"
           :aria-label="item + ' 추가'"
         >
-          <Plus :size="15" aria-hidden="true" />{{ item }}
+          <Plus :size="15" aria-hidden="true" /><span>{{ item }}</span>
         </button>
       </div>
     </div>
     <div class="note">
       <LockKeyhole :size="14" aria-hidden="true" />
-      <div>
-        <p v-if="hasDaily && !draftDaily">
-          매일 반복은 이 PC의 {{ scopeLabel }}에 저장됩니다.
+      <div v-if="props.state.shared?.value">
+        <p>모든 할 일을 연결된 두 계정에서 함께 봅니다.</p>
+        <p>알림은 앱이나 웹을 열어 둔 동안에만 표시됩니다.</p>
+      </div>
+      <div v-else-if="web">
+        <p>
+          반복 일정과 날짜나 시간을 지정한 일정은 {{ scopeLabel }}에 저장됩니다.
         </p>
         <p>
-          한 번만 하는 일은 창을 닫거나 세션을 종료하면 지워지고, 알림은 앱이
-          실행 중일 때만 표시됩니다.
+          그 밖의 오늘 할 일은 새로고침하면 지워집니다. 알림은 이 웹을 열어 둔
+          동안만 표시됩니다.
+        </p>
+      </div>
+      <div v-else>
+        <p>
+          매일 반복, 시간을 정한 일, 내일 이후 일정은 이 PC의
+          {{ scopeLabel }}에 저장됩니다.
+        </p>
+        <p>
+          그 밖의 오늘 할 일은 창을 닫으면 지워지고, 알림은 앱이 실행 중일 때만
+          표시됩니다.
         </p>
       </div>
       <span v-if="saving" class="saving" data-testid="today-saving"
@@ -765,6 +981,54 @@ progress::-webkit-progress-value {
   padding: 0;
   opacity: 0.55;
   cursor: pointer;
+}
+.date {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px 0 6px;
+  border-radius: 7px;
+  color: #797b83;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.date.set {
+  color: #25262a;
+  font-weight: 600;
+}
+.date:hover {
+  background: #f5f5f6;
+}
+/* The native field covers the chip: click opens the picker, typing works. */
+.date input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.date:has(input:focus-visible) {
+  outline: 2px solid #5790e7;
+  background: #fff;
+}
+.date:has(input[aria-invalid="true"]) {
+  box-shadow: inset 0 0 0 1px #c9543f;
+}
+.editing .date {
+  border: 1px solid #e3e3e6;
+}
+.upcoming .when {
+  color: #34363b;
+  font-weight: 620;
 }
 .schedule-label {
   padding-left: 6px;
@@ -1107,6 +1371,10 @@ li[data-due] .task-meta time {
   color: var(--muted);
   border-radius: 5px;
 }
+.suggestions button span {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 .suggestions button:hover {
   color: #151719;
   background: #eae9ea;
@@ -1153,7 +1421,7 @@ li[data-due] .task-meta time {
   }
 }
 @media (max-width: 730px) {
-  .today-panel {
+  .today-panel:not(.browser) {
     overflow: visible;
     border-left: 0;
     border-top: 1px solid #d4d4d8;

@@ -476,13 +476,24 @@
 .composer textarea::placeholder {
   color: #797b84;
 }
+.composer {
+  container-type: inline-size;
+}
+@container (max-width: 465px) {
+  .composer-bottom .quick-tools span {
+    display: none;
+  }
+  .composer-bottom .quick-tools {
+    padding-inline: 5px;
+    min-width: 28px;
+  }
+}
 .composer-bottom {
   display: flex;
   align-items: center;
   gap: 4px;
   margin-top: 7px;
 }
-.calc-trigger,
 .quick-tools {
   min-height: 34px;
   min-width: 32px;
@@ -493,8 +504,7 @@
   gap: 6px;
   border-radius: 8px;
 }
-.quick-tools:hover,
-.calc-trigger:hover {
+.quick-tools:hover {
   background: var(--subtle);
   color: #121316;
 }
@@ -536,6 +546,21 @@
 }
 .composer-hint b {
   color: #a35321;
+}
+.composer-hint button {
+  max-width: 100%;
+  padding: 0 3px;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  font-weight: 600;
+  color: #2156bd;
+  overflow-wrap: anywhere;
+}
+.composer-hint button:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .employee-login {
   flex: 0 0 auto;
@@ -581,15 +606,21 @@
   font-weight: 480;
   color: #575a62;
 }
+.quick-asks button.personal {
+  max-width: min(100%, 242px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .quick-asks button:hover {
   background: #f8f9fb;
   color: #202126;
   border-color: #d6d8dc;
 }
 .quick-asks button[data-testid="report-examples"] {
-  color:#234fa7;
-  background:#f5f8fe;
-  border-color:#dce5f5;
+  color: #234fa7;
+  background: #f5f8fe;
+  border-color: #dce5f5;
 }
 .jump-latest {
   color: #282c32;

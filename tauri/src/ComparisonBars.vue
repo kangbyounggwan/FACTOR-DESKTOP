@@ -1,13 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
-const props = defineProps<{
-  view: {
-    label: string;
-    names: string[];
-    series: { label: string; values: (number | null)[]; texts: string[] }[];
-    planActual?: boolean;
-  };
-}>();
+import type { BarView } from "./graph-preview";
+const props = defineProps<{ view: BarView }>();
 
 const LIMIT = 6;
 // A bar is drawn only for a finite number that also has its source text. The

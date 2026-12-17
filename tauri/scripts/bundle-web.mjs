@@ -4,8 +4,8 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
 import { reportAdapterPlugin } from './report-adapter.mjs'
 const { build } = await import(pathToFileURL(resolve('node_modules/vite/dist/node/index.js')))
-const {seohanSite, ...options} = JSON.parse(process.argv[2])
-await build({ ...options, plugins: [reportAdapterPlugin({seohanSite})] })
+const {chartsOnly, seohanSite, ...options} = JSON.parse(process.argv[2])
+if (!chartsOnly) await build({ ...options, plugins: [reportAdapterPlugin({seohanSite})] })
 // This process runs only in a throwaway git archive. Do not mutate the pinned
 // checkout or resolve a second, unverified copy of the chart packages.
 const entry = resolve('factor-desktop-charts.mjs')

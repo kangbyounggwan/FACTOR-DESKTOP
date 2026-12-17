@@ -44,6 +44,7 @@ const props = defineProps<{
   sessionEpoch?: number;
   generation?: number;
   authenticated?: boolean;
+  gatewayConnected?: boolean;
 }>();
 const emit = defineEmits<{
   used: [kind: "mcp" | "builtin" | "account"];
@@ -53,7 +54,8 @@ const emit = defineEmits<{
   seohan: [];
   settings: [];
 }>();
-const enterprise = props.profile.track === "seohan";
+const enterprise =
+  props.profile.track === "seohan" || !!props.profile.policyKey;
 // Connection paths and arguments can contain secrets; keep new connections in memory only.
 try {
   localStorage.removeItem(props.profile.identifier + ".servers.v1");
@@ -116,7 +118,11 @@ const policyStatus = computed(() =>
   expired.value ? "expired" : props.profile.policyStatus,
 );
 const approved = computed(() =>
-  enterprise && policyStatus.value === "valid" ? props.profile.approved : [],
+  enterprise && policyStatus.value === "valid"
+    ? props.profile.approved.filter(
+        (e) => !e.readOnlyTools?.includes("ask_factory"),
+      )
+    : [],
 );
 const entries = computed(() => [local, ...approved.value, ...own.value]);
 const plugins = computed(() =>
@@ -687,7 +693,7 @@ async function run(call: boolean) {
   <p v-else-if="!browsing" class="sub">
     {{
       enterprise
-        ? "서한 관리자가 승인한 서버와 기본 도구를 사용합니다."
+        ? "관리자가 승인한 서버와 기본 도구를 사용합니다."
         : "서버를 등록하고 필요한 도구를 직접 실행합니다."
     }}
   </p>
@@ -731,8 +737,11 @@ async function run(call: boolean) {
       <p class="endpoint">{{ destination(entry.server) }}</p>
       <template v-if="entry.seohanOAuth">
         <p>
-          업무 대화에서 월별 지표를 조회할 수 있습니다. 요청을 승인하면
-          브라우저에서 서한 MCP 계정으로 로그인합니다.
+          {{
+            gatewayConnected
+              ? "등록한 계정으로 월별 지표를 조회할 수 있습니다. 조회 전 Windows에서 실행을 확인하세요."
+              : "위의 서한 지표 MCP를 등록하고 브라우저 인증을 마치세요."
+          }}
         </p>
         <p class="endpoint">인증 서버 · {{ entry.seohanOAuth.issuer }}</p>
         <button
@@ -740,7 +749,7 @@ async function run(call: boolean) {
           class="primary"
           ref="connectElement"
           data-testid="open-seohan-chat"
-          :disabled="busy || !!uncertain"
+          :disabled="busy || !!uncertain || !gatewayConnected"
           @click="emit('seohan')"
         >
           <Cable :size="17" />업무 대화에서 조회

@@ -2,13 +2,37 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn report_login_accepts_only_a_one_use_code_from_factor() {
+    let proof = "v".repeat(43);
+    let reply = json!({"code":proof, "expires_in":30});
+    assert_eq!(proof_code(&reply).unwrap(), proof);
+    for (name, value) in [
+        ("expires_in", json!(3600)),
+        ("code", json!("v".repeat(42))),
+        ("code", json!(".".repeat(43))),
+        ("redirect", json!("https://else.invalid/")),
+        ("access_token", json!("not-expected")),
+        ("refresh_token", json!("not-expected")),
+    ] {
+        let mut modified = reply.clone();
+        modified[name] = value;
+        assert!(proof_code(&modified).is_err());
+    }
+    assert_eq!(code_error(401), "FACTOR_AUTH_EXPIRED");
+    assert_eq!(code_error(403), "FACTOR_AUTH_FORBIDDEN");
+    assert_eq!(code_error(404), FACTOR_UPDATE);
+    assert_eq!(code_error(429), "FACTOR_AUTH_BUSY");
+    assert_eq!(code_error(302), FACTOR_UNAVAILABLE);
+}
+
+#[test]
 fn challenge_and_exchange_refuse_incomplete_grants() {
     assert_eq!(
         challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
     let doc = json!({"access_token":"a.b.c","refresh_token":"must-not-return","token_type":"Bearer","expires_in":5,"scope":SCOPE});
-    assert_eq!(access(&doc).unwrap(), "a.b.c");
+    assert_eq!(access(&doc, SCOPE).unwrap(), "a.b.c");
     for (k, v) in [
         ("scope", json!("metrics:read")),
         ("token_type", json!("Basic")),
@@ -17,7 +41,7 @@ fn challenge_and_exchange_refuse_incomplete_grants() {
     ] {
         let mut d = doc.clone();
         d[k] = v;
-        assert!(access(&d).is_err());
+        assert!(access(&d, SCOPE).is_err());
     }
 }
 

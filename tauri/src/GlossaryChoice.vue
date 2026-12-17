@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { nextTick, reactive, useId, watch } from "vue";
+import { computed, nextTick, reactive, ref, useId, watch } from "vue";
 import { glossaryDraft } from "./legacy-schema.mjs";
-import { Check } from "@lucide/vue";
+import { Check, ChevronLeft, ChevronRight, Undo2 } from "@lucide/vue";
 import type { GlossaryCheck } from "./graph-preview";
 
 const props = defineProps<{
@@ -11,6 +11,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   choose: [index: number, answer: "yes" | "no" | "other", text?: string];
+  undo: [draft: string];
 }>();
 
 const LIMIT = 300;
@@ -22,16 +23,36 @@ interface Row {
 }
 // Kept by position: the parent renders one fixed list per answer.
 const rows = reactive<Row[]>([]);
+const current = ref(0);
+const waiting = computed(() => rows.filter((r) => r.mark === "unsure").length);
 const blank: Readonly<Row> = { mark: "", writing: false, text: "" };
 watch(
   () => props.checks,
   (checks) => {
+    current.value = 0;
     rows.splice(0, rows.length, ...checks.map(() => ({ ...blank })));
   },
   { immediate: true },
 );
 const row = (i: number): Row => rows[i] ?? blank;
 const id = useId();
+function visit(i: number) {
+  if (props.busy || i < 0 || i >= rows.length) return;
+  current.value = i;
+  void nextTick(() => document.getElementById(id + "-q-" + i)?.focus());
+}
+function undo(i: number) {
+  if (props.busy) return;
+  const r = row(i);
+  if (!r.mark) return;
+  if (r.mark !== "unsure") {
+    const text = glossaryDraft(props.checks[i], r.mark, r.text);
+    if (!text || props.draft !== text) return;
+    emit("undo", text);
+  }
+  r.mark = "";
+  void nextTick(() => document.getElementById(id + "-q-" + i)?.focus());
+}
 
 const least = (c: GlossaryCheck) => (c.kind === "join" ? 2 : 4);
 const size = (i: number) =>
@@ -122,14 +143,76 @@ function keys(c: GlossaryCheck, i: number, e: KeyboardEvent) {
     :aria-labelledby="id + '-title'"
   >
     <header class="gc-head">
-      <h3 :id="id + '-title'">확인해 주세요</h3>
+      <div class="gc-title">
+        <h3 :id="id + '-title'">리포트에 쓰인 기준 확인</h3>
+        <span
+          v-if="checks.length > 1"
+          role="status"
+          data-testid="glossary-step"
+        >
+          {{ current + 1 }} / {{ checks.length }}
+          <template v-if="waiting">· 보류 {{ waiting }}</template>
+        </span>
+      </div>
       <p>
-        선택한 답은 입력창에 들어갑니다. 전송하면 리포트 용어 사전에 반영됩니다.
+        답변은 한 번에 하나씩 입력창에 담습니다. 전송하면 리포트 용어 사전에
+        반영됩니다.
       </p>
+      <div
+        v-if="checks.length > 1"
+        role="group"
+        aria-label="확인할 기준 선택"
+        class="gc-pages"
+      >
+        <button
+          type="button"
+          title="이전 문항"
+          :disabled="busy || !current"
+          data-testid="glossary-prev"
+          @click="visit(current - 1)"
+        >
+          <ChevronLeft :size="16" />
+        </button>
+        <button
+          v-for="(item, i) in checks"
+          :key="i"
+          type="button"
+          :aria-current="current === i ? 'step' : undefined"
+          :aria-label="
+            i +
+            1 +
+            '번 ' +
+            item.question +
+            (row(i).mark === 'unsure'
+              ? ' 보류'
+              : inComposer(i)
+                ? ' 입력 중'
+                : '')
+          "
+          :data-testid="'glossary-page-' + i"
+          :disabled="busy"
+          @click="visit(i)"
+        >
+          {{ i + 1 }}<Check v-if="inComposer(i)" :size="13" /><span
+            v-else-if="row(i).mark === 'unsure'"
+            >·</span
+          >
+        </button>
+        <button
+          type="button"
+          title="다음 문항"
+          :disabled="busy || current === checks.length - 1"
+          data-testid="glossary-next"
+          @click="visit(current + 1)"
+        >
+          <ChevronRight :size="16" />
+        </button>
+      </div>
     </header>
     <ol class="gc-items">
       <li
         v-for="(c, i) in checks"
+        v-show="i === current"
         :key="i"
         class="gc-item"
         :data-testid="'glossary-item-' + i"
@@ -140,7 +223,9 @@ function keys(c: GlossaryCheck, i: number, e: KeyboardEvent) {
           }}</span>
           <strong v-if="c.kind === 'term'">{{ c.subject }}</strong>
         </p>
-        <p :id="id + '-q-' + i" class="gc-question">{{ c.question }}</p>
+        <p :id="id + '-q-' + i" class="gc-question" tabindex="-1">
+          {{ c.question }}
+        </p>
         <p v-if="c.detail" class="gc-detail" :data-kind="c.kind">
           {{ c.detail }}
         </p>
@@ -251,9 +336,18 @@ function keys(c: GlossaryCheck, i: number, e: KeyboardEvent) {
             있습니다.</template
           >
           <template v-else-if="row(i).mark"
-            >입력창에서 답을 확인한 뒤 전송하세요. 답을 지우면 다시 선택할 수
-            있습니다.</template
+            >입력창에서 답을 확인한 뒤 전송하세요.</template
           >
+          <button
+            v-if="row(i).mark"
+            :disabled="busy"
+            class="gc-undo"
+            type="button"
+            :data-testid="'glossary-undo-' + i"
+            @click="undo(i)"
+          >
+            <Undo2 :size="14" />{{ inComposer(i) ? "선택 취소" : "보류 취소" }}
+          </button>
         </p>
       </li>
     </ol>
@@ -297,6 +391,45 @@ function keys(c: GlossaryCheck, i: number, e: KeyboardEvent) {
   font-weight: 650;
   line-height: 1.5;
 }
+.gc-title,
+.gc-pages,
+.gc .gc-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.gc-title {
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--gc-soft);
+}
+.gc-pages {
+  margin-top: 10px;
+  gap: 5px;
+}
+.gc .gc-pages button {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px 7px;
+  border-color: transparent;
+  background: transparent;
+  gap: 2px;
+}
+.gc .gc-pages [aria-current="step"] {
+  background: var(--gc-ink);
+  color: white;
+}
+.gc button.gc-undo {
+  border-color: transparent;
+  color: var(--gc-ink);
+  padding: 3px 6px;
+  font-size: 13px;
+  min-height: 30px;
+}
+.gc-question:focus {
+  outline: none;
+}
 .gc-head p {
   margin-top: 1px;
   color: var(--gc-soft);
@@ -308,9 +441,6 @@ function keys(c: GlossaryCheck, i: number, e: KeyboardEvent) {
 }
 .gc .gc-item {
   padding: 14px 18px 15px;
-}
-.gc-item + .gc-item {
-  border-top: 1px solid var(--gc-rule);
 }
 .gc .gc-subject {
   display: flex;
@@ -508,11 +638,14 @@ function keys(c: GlossaryCheck, i: number, e: KeyboardEvent) {
   .gc .gc-detail {
     padding-inline: 0;
   }
-  .gc-item {
+  .gc .gc-item {
+    display: list-item !important;
     break-inside: avoid;
   }
   /* Paper keeps the questions; answering happens on screen. */
   .gc-head p,
+  .gc-pages,
+  .gc-title span,
   .gc-answers,
   .gc-form,
   .gc-status {

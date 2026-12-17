@@ -64,7 +64,7 @@ export function config(p) {
     extra +
     "; img-src 'self' data: blob: " +
     extra +
-    "; frame-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    "; frame-src 'self' blob:; media-src 'self' blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
   return {
     identifier: p.identifier,
     productName: p.product,

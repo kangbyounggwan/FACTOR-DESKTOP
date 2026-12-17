@@ -6,6 +6,7 @@ const categories = ["integration", "command", "read", "write", "tool"];
 const states = new Set(["running", "completed", "failed", "cancelled"]);
 const origins = {
   builtin: "이 PC",
+  factor: "FACTOR 일반 대화",
   field: "서한 현장 MCP",
   mcp: "승인된 MCP",
   claude: "Claude 직접 요청",
@@ -13,14 +14,24 @@ const origins = {
 };
 const names = {
   production_rate: "생산 달성률 계산",
+  add_today_task: "오늘 할 일 추가",
+  propose_today_task: "일정 제안",
+  list_today_tasks: "할 일 목록 확인",
+  draft_purchase_order: "발주서 초안 작성",
+  find_work_skill: "업무 스킬 검색",
+  ask_user_question: "확인 질문",
+  propose_work_rule: "업무 기준 제안",
   seohan_workday: "작업일별 조회",
   seohan_live_check: "LMS·SPC 검산",
   seohan_lms_target: "LMS 생산 목표량",
   seohan_spc_selfcheck: "SPC 자주검사",
+  ask_factory: "기업 데이터 조회",
   seohan_catalog: "서한 지표 목록",
   seohan_query: "서한 지표 조회",
   seohan_detail: "서한 계산 근거",
   query_metric: "지표 조회",
+  metric_catalog: "지표 목록",
+  list_metrics: "지표 목록",
   query_anomaly: "이상 조회",
   lookup_term: "용어 사전 확인",
   find_tables: "표 찾기",
@@ -169,7 +180,12 @@ function append(log, item) {
     return log?.limited ? log : { items, limited: true };
   return { items: [...items, item], limited: log?.limited || false };
 }
-export function addTrace(log, event, now = performance.now()) {
+export function addTrace(
+  log,
+  event,
+  now = performance.now(),
+  origin = "report",
+) {
   if (!event) return log;
   if (event.limited) return append(log);
   const items = log?.items || [];
@@ -193,7 +209,7 @@ export function addTrace(log, event, now = performance.now()) {
   }
   return append(log, {
     key,
-    origin: "report",
+    origin,
     name: event.name,
     kind: event.kind,
     state: event.state,
@@ -205,10 +221,13 @@ export function addTrace(log, event, now = performance.now()) {
 // Native calls are registered only after the user approves. The "started"
 // channel marks the end of the Windows confirmation/login wait.
 export function startLocal(log, origin, name, args, now = performance.now()) {
-  if (log?.items.some((i) => i.key === "local")) return log;
-  const kind = origin === "builtin" ? "tool" : "integration";
+  const key =
+    origin === "factor" && name === "propose_today_task" ? "proposal" : "local";
+  if (log?.items.some((i) => i.key === key)) return log;
+  const kind =
+    origin === "builtin" || origin === "factor" ? "tool" : "integration";
   const item = {
-    key: "local",
+    key,
     origin,
     name: safeTool(kind, name),
     kind,
@@ -267,6 +286,9 @@ const readerTitles = {
   eis_grid: "등록 내역 조회",
   eis_describe: "조회 범위 확인",
 };
+export function toolLabel(name) {
+  return Object.hasOwn(names, name) ? names[name] : undefined;
+}
 export function activityTitle(item) {
   if (item.origin === "report") {
     if (Object.hasOwn(readerTitles, item.name)) return readerTitles[item.name];

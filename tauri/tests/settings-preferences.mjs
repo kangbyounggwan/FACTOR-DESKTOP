@@ -32,7 +32,8 @@ export async function checkPreferences(page, shot, identifier) {
   await id("new-todo").press("Enter");
   await expect(id("todo-row").filter({ hasText: title })).toHaveCount(1);
   await id("composer").fill("지우지 않을 초안");
-  await id("composer-plugins").click();
+  await id("chat-source").click();
+  await id("chat-source-manage").click();
   await id("settings-search").fill("글자크기");
   await id("settings-search").press("Enter");
   await expect(id("settings-appearance")).toHaveAttribute(
@@ -83,7 +84,8 @@ export async function checkPreferences(page, shot, identifier) {
   await page.reload();
   await expect(id("composer")).toHaveCSS("font-size", "19px");
   await expect(id("composer")).toHaveValue("");
-  await id("composer-plugins").click();
+  await id("chat-source").click();
+  await id("chat-source-manage").click();
   await id("settings-appearance").click();
   await expect(id("reminder-title")).toHaveAttribute("aria-checked", "false");
   await expect(id("chat-accent-blue")).toHaveAttribute("aria-checked", "true");

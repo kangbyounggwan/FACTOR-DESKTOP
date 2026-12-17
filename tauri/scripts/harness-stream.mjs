@@ -22,7 +22,9 @@ const requireFrame = (ok) => {
 const drop = (reader) => {
   try {
     Promise.resolve(reader?.cancel()).catch(ignore)
-  } catch {}
+  } catch {
+    // An already-closed reader needs no further cleanup.
+  }
 }
 async function frameHash(lines) {
   const bytes = new TextEncoder().encode(lines.join('\n') + '\n')
@@ -54,7 +56,7 @@ async function readSnapshot(reader, interrupted) {
   const decoder = new TextDecoder('utf-8', { fatal: true })
   const chunks = []
   let bytes = 0
-  while (true) {
+  for (;;) {
     const next = await Promise.race([reader.read(), interrupted])
     if (next.done) break
     bytes += next.value.length
@@ -308,7 +310,9 @@ export async function streamChat(
           keepalive: true,
         }),
       ).catch(ignore)
-    } catch {}
+    } catch {
+      // Local cancellation is final even when the server cannot be reached.
+    }
   }
   outer.signal.addEventListener('abort', cancel, { once: true })
   function stopped() {

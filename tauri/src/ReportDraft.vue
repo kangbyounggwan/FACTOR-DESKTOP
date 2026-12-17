@@ -9,6 +9,7 @@ import {
 } from "./report-drafts";
 import type { Turn } from "./harness-contract";
 import LegacyTable from "./LegacyTable.vue";
+import ComparisonBars from "./ComparisonBars.vue";
 import AnswerText from "./AnswerText.vue";
 import LegacyCards from "./LegacyCards.vue";
 import LegacyChartRenderer from "./LegacyChartRenderer.vue";
@@ -155,6 +156,7 @@ watch(
               <AnswerText :text="part.description" table-only />
             </div>
             <div class="draft-visuals" data-testid="draft-visuals">
+              <ComparisonBars v-if="part.bars" :view="part.bars" />
               <template v-for="(visual, j) of part.visuals" :key="j">
                 <LegacyCards
                   v-if="'type' in visual"

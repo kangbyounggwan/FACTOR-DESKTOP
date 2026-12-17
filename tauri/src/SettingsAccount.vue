@@ -7,13 +7,13 @@ import type { Profile } from "./api";
 
 const props = defineProps<{
   profile?: Profile;
+  companyName?: string;
+  gateway?: boolean;
   authenticated: boolean;
   generation: number;
   busy: boolean;
 }>();
 const emit = defineEmits<{
-  login: [];
-  logout: [];
   general: [];
   plugins: [];
   manage: [service: string];
@@ -37,48 +37,62 @@ const accountGroups = computed(() =>
 </script>
 <template>
   <div class="account" data-testid="account-details">
-    <section class="workspace-info">
+    <section
+      v-if="companyName || gateway"
+      class="workspace-info"
+      data-testid="account-enterprise"
+    >
       <Building2 :size="24" aria-hidden="true" />
       <div>
-        <h3>{{ profile?.name || "FACTOR" }}</h3>
+        <h3>
+          {{
+            [companyName, gateway && "서한 지표"].filter(Boolean).join(" · ")
+          }}
+        </h3>
+        <p>기업 MCP 연결됨 · 입력창에서 선택해 조회합니다.</p>
+      </div>
+      <button
+        type="button"
+        class="secondary"
+        :disabled="busy"
+        @click="emit('plugins')"
+      >
+        연결 관리
+      </button>
+    </section>
+    <section v-if="profile?.track === 'seohan'" class="workspace-info">
+      <Building2 :size="24" aria-hidden="true" />
+      <div>
+        <h3>서한 리포트</h3>
         <p data-testid="account-status">
           {{
-            profile?.track === "cloud"
-              ? "클라우드 검증판"
-              : !profile?.api
-                ? "사내 서버 설정 필요"
-                : authenticated
-                  ? "리포트에 로그인됨"
-                  : "사번과 비밀번호로 로그인하세요."
+            !profile.api
+              ? "서버 설정 필요"
+              : authenticated
+                ? "연결됨"
+                : "등록 필요"
           }}
         </p>
       </div>
       <button
-        v-if="profile?.track === 'seohan'"
         class="secondary"
         type="button"
         :disabled="busy"
         data-testid="account-action"
-        @click="
-          !profile.api
-            ? emit('general')
-            : authenticated
-              ? emit('logout')
-              : emit('login')
-        "
+        @click="profile.api ? emit('plugins') : emit('general')"
       >
         {{
           !profile.api
             ? "서버 설정"
             : authenticated
-              ? "세션 종료"
-              : "사번 로그인"
+              ? "연결 관리"
+              : "등록 화면 열기"
         }}
       </button>
     </section>
     <p v-if="authenticated" class="scope">
-      세션을 종료하면 이 PC의 업무 대화와 초안, 사용량이 초기화됩니다. 서버에
-      저장된 이력은 유지됩니다.
+      서한 리포트를 해제하면 관련 대화와 초안만 지워집니다. 일반 대화와 할 일,
+      서버에 저장된 이력은 유지됩니다.
     </p>
     <section class="links">
       <div class="section-title">
@@ -96,11 +110,12 @@ const accountGroups = computed(() =>
         </button>
       </div>
       <p v-if="profile?.track === 'cloud'">
-        이 환경에서는 직접 등록한 MCP 도구를 관리할 수 있습니다.
+        기업 MCP는 플러그인에서 연결하고 관리합니다. 일반 대화에는 기업 계정이
+        필요하지 않습니다.
       </p>
       <p v-else-if="!accounts.access.configured || !authenticated">
-        사내 리포트에 로그인하면 연결한 서비스와 재인증이 필요한 계정을 확인할
-        수 있습니다.
+        서한 리포트를 연결하면 연결한 서비스와 재인증이 필요한 계정을 확인할 수
+        있습니다.
       </p>
       <p v-else-if="accounts.loading" role="status">
         연결 상태를 확인하고 있습니다.

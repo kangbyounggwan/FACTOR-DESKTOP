@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import AnswerInsights from "./AnswerInsights.vue";
 import GlossaryChoice from "./GlossaryChoice.vue";
+import ReportClarification from "./ReportClarification.vue";
 import { glossaryDraft } from "./legacy-schema.mjs";
 import LegacyComparison from "./LegacyComparison.vue";
+import ComparisonBars from "./ComparisonBars.vue";
 import LegacyTable from "./LegacyTable.vue";
 import {
   describeAnswer,
   displayChart,
   type AnswerInsight,
 } from "./answer-insights";
-import { CornerDownLeft } from "@lucide/vue";
+import { Check, CornerDownLeft, Undo2 } from "@lucide/vue";
 import LegacyChartRenderer from "./LegacyChartRenderer.vue";
 import IssueList from "./IssueList.vue";
 import IssuePhoto from "./IssuePhoto.vue";
@@ -25,6 +27,7 @@ const props = defineProps<{
   typingPrefix?: string;
   draft?: string;
   photoGeneration?: number;
+  company?: boolean;
   question?: string;
   busy: boolean;
   latest: boolean;
@@ -62,11 +65,38 @@ const firstText = computed(() =>
 );
 // Do not turn the first available cell of a truncated response into a KPI.
 const insight = computed(() =>
-  props.review === "limited" || props.review === "unavailable"
+  props.value.verifiedMetrics ||
+  props.review === "limited" ||
+  props.review === "unavailable"
     ? undefined
     : describeAnswer(props.value),
 );
-const emit = defineEmits<{ choose: [q: string]; open: [id: string] }>();
+const emit = defineEmits<{
+  choose: [q: string];
+  open: [id: string];
+  undo: [draft: string];
+}>();
+const chosen = ref("");
+watch(
+  () => props.draft,
+  (draft) => {
+    if (draft !== chosen.value) chosen.value = "";
+  },
+);
+function chooseOption(option: string) {
+  if (props.busy || !props.latest) return;
+  if (!props.draft?.trim()) chosen.value = option;
+  emit("choose", option);
+}
+function undoChoice() {
+  if (
+    !props.busy &&
+    props.latest &&
+    chosen.value &&
+    props.draft === chosen.value
+  )
+    emit("undo", chosen.value);
+}
 function prepareReply(
   index: number,
   answer: "yes" | "no" | "other",
@@ -90,8 +120,15 @@ function prepareReply(
       @choose="emit('choose', $event)"
     />
     <template v-for="(table, i) in blocks" :key="i">
+      <p
+        v-if="typeof table === 'string' && value.verifiedMetrics"
+        class="answer-text"
+        data-testid="metric-summary"
+      >
+        {{ table }}
+      </p>
       <AnswerText
-        v-if="typeof table === 'string'"
+        v-else-if="typeof table === 'string'"
         :qualify="qualifyProse"
         :text="table"
         :typing-prefix="i === firstText ? typingPrefix : undefined"
@@ -101,6 +138,7 @@ function prepareReply(
       <IssueList
         v-else-if="'type' in table && table.type === 'issues'"
         :card="table"
+        :hide-photo-notice="company"
       >
         <template v-if="photoGeneration !== undefined" #photo="{ item }">
           <IssuePhoto
@@ -125,8 +163,19 @@ function prepareReply(
       >
         <LegacyChartRenderer v-if="table.type === 'chart'" :card="table" />
       </LegacyCards>
+      <template v-else-if="value.verifiedMetrics">
+        <ComparisonBars
+          v-if="value.verifiedMetrics.bars"
+          :view="value.verifiedMetrics.bars"
+        />
+        <LegacyTable :table="table" />
+      </template>
       <template v-else-if="table.issueList || table.issueDetail">
-        <IssueList v-if="table.issueList" :card="table.issueList" />
+        <IssueList
+          v-if="table.issueList"
+          :card="table.issueList"
+          :hide-photo-notice="company"
+        />
         <details class="issue-table" data-testid="issue-table">
           <summary>원본 표 보기</summary>
           <LegacyTable :table="table" />
@@ -148,12 +197,22 @@ function prepareReply(
       :busy="busy"
       @choose="emit('choose', $event)"
     />
+    <ReportClarification
+      v-if="latest && value.clarification && !company"
+      :fields="value.clarification"
+      :question="question ?? ''"
+      :draft="draft ?? ''"
+      :busy="busy"
+      @choose="emit('choose', $event)"
+      @undo="emit('undo', $event)"
+    />
     <GlossaryChoice
       v-if="value.checks?.length && latest"
       :checks="value.checks"
       :draft="draft ?? ''"
       :busy="busy"
       @choose="prepareReply"
+      @undo="emit('undo', $event)"
     />
     <div
       v-if="value.choices.length && latest"
@@ -161,16 +220,38 @@ function prepareReply(
       role="group"
       aria-label="리포트 추가 질문"
     >
-      <p>선택하면 입력창에 채워집니다. 내용을 확인한 뒤 전송하세요.</p>
+      <p role="status">
+        {{
+          chosen && chosen === draft
+            ? "선택한 내용을 입력창에 담았습니다."
+            : "선택하거나 직접 입력한 후 전송하세요."
+        }}
+      </p>
       <button
         v-for="(option, i) in value.choices"
         :key="i"
         type="button"
         :disabled="busy"
         :data-testid="'graph-option-' + i"
-        @click="emit('choose', option)"
+        :aria-pressed="chosen === option && draft === option"
+        @click="chooseOption(option)"
       >
-        <CornerDownLeft :size="15" aria-hidden="true" />{{ option }}
+        <span class="choice-index">{{ i + 1 }}</span><span>{{ option }}</span>
+        <component
+          :is="chosen === option && draft === option ? Check : CornerDownLeft"
+          :size="15"
+          aria-hidden="true"
+        />
+      </button>
+      <button
+        type="button"
+        v-if="chosen && draft === chosen"
+        class="revert"
+        data-testid="graph-undo"
+        :disabled="busy"
+        @click="undoChoice"
+      >
+        <Undo2 :size="14" />선택 취소
       </button>
     </div>
     <p v-if="value.noData && !insight">새로 조회된 자료가 없습니다.</p>
@@ -202,14 +283,14 @@ function prepareReply(
 }
 .choices {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.choices p {
-  flex-basis: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  max-width: 596px;
+  gap: 7px;
 }
 .choices button {
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 12px;
   padding: 10px 13px;
   line-height: 1.5;
   border: 1px solid #dedfe4;
@@ -218,12 +299,32 @@ function prepareReply(
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.choice-index {
+  flex: none;
+  font-size: 13px;
+  color: #62656e;
+  width: 18px;
+  text-align: center;
+}
+.choices button[aria-pressed="true"] {
+  border-color: #37393e;
+  background: #f5f5f6;
+  color: #191a1d;
+}
+.choices .revert {
+  align-self: flex-start;
+  padding: 5px;
+  border-color: transparent;
+  font-size: 13px;
+  color: #50545b;
+}
 .choices button:hover {
   border-color: #acb0bc;
   background: var(--panel-bg);
 }
 .choices button svg {
   flex-shrink: 0;
+  margin-left: auto;
   color: #62656e;
 }
 </style>

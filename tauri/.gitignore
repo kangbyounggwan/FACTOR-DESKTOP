@@ -28,3 +28,10 @@ artifacts/
 *.env
 *.jwk
 *.secrets.*
+/supabase/.temp/
+/supabase/.branches/
+*.sealed
+*.bundle.enc
+*.der
+*.crt
+*.har

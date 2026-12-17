@@ -738,7 +738,8 @@ async function todayTests() {
   await button("삭제", panel).click();
   await expect(rows).toHaveCount(1);
   await input.fill("미입력 할 일");
-  await testId("composer-plugins").click();
+  await testId("chat-source").click();
+  await testId("chat-source-manage").click();
   await expect(testId("settings-plugins")).toHaveAttribute(
     "aria-current",
     "page",
@@ -760,11 +761,14 @@ async function todayTests() {
   await button("금일 업무 인수인계 삭제").click();
   await button("삭제", panel).click();
   await expect(rows).toHaveCount(0);
-  await panel.locator(".add-suggestion").first().click();
+  // No authored skills or profile in this fresh workspace.
+  await expect(panel.locator(".add-suggestion")).toHaveCount(0);
+  await input.fill("직접 작성한 할 일");
+  await input.press("Enter");
   await expect(rows).toHaveCount(1);
   await expect(testId("composer")).toHaveValue("");
   console.log(
-    "PASS Today tasks: IME, duplicate, add, edit, completion, reopen, delete, quick add, page and thread persistence, no chat or storage writes",
+    "PASS Today tasks: IME, duplicate, add, edit, completion, reopen, delete, empty suggestions, page and thread persistence, no chat or storage writes",
   );
 }
 async function railAndDraft() {
@@ -1014,22 +1018,9 @@ async function shellTests() {
   await testId("toggle-nav").click();
   await expect(testId("toggle-nav")).toHaveAttribute("aria-expanded", "false");
   await testId("toggle-nav").click();
-  await testId("open-calculator").click();
-  await expect(page.getByPlaceholder("목표 입력")).toBeFocused();
-  await page.getByPlaceholder("목표 입력").fill("1000");
-  await page.getByPlaceholder("실적 입력").fill("783");
-  await button("달성률 계산").click();
-  await page.getByText("78.3%", { exact: true }).first().waitFor();
-  await page.getByText("잔여 217개").waitFor();
-  await button("다시 계산").click();
-  await expect(page.getByPlaceholder("목표 입력")).toBeFocused();
-  await page.getByPlaceholder("목표 입력").fill("16");
-  await page.getByPlaceholder("실적 입력").fill("1");
-  await button("달성률 계산").click();
-  await expect(page.locator(".calc .result")).toContainText("6.3%");
-  await expect(page.locator(".calc .result")).toBeFocused();
-  await page.keyboard.press("Escape");
-  await expect(testId("open-calculator")).toBeFocused();
+  // The composer has no calculator of its own: achievement is asked in
+  // the chat, which calculates on this PC.
+  await expect(testId("open-calculator")).toHaveCount(0);
   await testId("starter-0").click();
   await phase("approval");
   await expect(testId("approval")).toContainText("783");

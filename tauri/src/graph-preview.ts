@@ -7,6 +7,10 @@ import type { LegacyPreviewCard, LegacyIssues } from "./legacy-cards";
 import {
   readCard,
   readGlossaryChecks,
+  choiceText,
+  readClarification,
+  type Clarification,
+  readTaskSuggestion,
   type GlossaryCheck,
 } from "./legacy-schema.mjs";
 export type { GlossaryCheck } from "./legacy-schema.mjs";
@@ -27,9 +31,20 @@ export interface ReportTable {
   issueList?: LegacyIssues;
   issueDetail?: true;
 }
+export interface BarView {
+  label: string;
+  names: string[];
+  series: { label: string; values: (number | null)[]; texts: string[] }[];
+  planActual?: boolean;
+}
 export interface GraphPreview {
+  // Only the desktop's checked metric reader can supply this presentation.
+  // parsePreview never accepts it from a report, model or MCP payload.
+  verifiedMetrics?: { bars?: BarView };
   choices: string[];
+  clarification?: Clarification;
   checks?: GlossaryCheck[];
+  task?: import("./task-language").TaskSpec;
   blocks: (string | PreviewItem)[];
   omitted: boolean;
   noData: boolean;
@@ -87,6 +102,15 @@ function placeCards(text: string, tables: PreviewItem[]) {
   }
   const rest = stripMarks(text.slice(from));
   if (rest) blocks.push(rest);
+  // The report service can return an unmarked explanation plus comparison
+  // cards. Keep the explanation first in the UI, clipboard and report draft.
+  // Never move a card past an explicit placement instruction.
+  if (
+    rest &&
+    unused.size === tables.length &&
+    tables.some((item) => !("type" in item) && item.comparison)
+  )
+    return [...blocks, ...tables];
   // Match ChatMessage.vue: unnumbered NCR lists follow the narrative.
   // Explicit references stay in their original position.
   const after = (item: PreviewItem) => "type" in item && item.type === "issues";
@@ -214,12 +238,20 @@ export function parsePreview(
   try {
     const {
       choices,
+      clarification: followup,
       tables,
       cards = [],
       omitted,
       noData,
       checks: candidate,
+      task: suggested,
     } = JSON.parse(raw);
+    const task = readTaskSuggestion(suggested);
+    const clarification = readClarification(
+      followup,
+      (s) => s === businessText(s),
+    );
+    if (followup !== undefined && !clarification) return;
     const validated = readGlossaryChecks(candidate);
     if (candidate !== undefined && !validated) return;
     const checks = validated?.filter(businessCheck);
@@ -303,12 +335,23 @@ export function parsePreview(
       .filter(Boolean)
       .join("\n\n");
     return {
-      choices: choices.filter((s: string) => s === businessText(s)),
+      choices: choices.filter(
+        (s: string) => choiceText(s) && s === businessText(s),
+      ),
+      ...(clarification ? { clarification } : {}),
       blocks,
       omitted,
       noData,
       plain,
       ...(checks?.length ? { checks } : {}),
+      ...(!noData &&
+      !choices.length &&
+      !clarification &&
+      !checks?.length &&
+      task &&
+      businessText(task.title) === task.title
+        ? { task }
+        : {}),
     };
   } catch {
     return;

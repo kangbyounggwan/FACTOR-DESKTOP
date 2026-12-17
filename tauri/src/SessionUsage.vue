@@ -72,7 +72,7 @@ const total = computed(() => rows.value.reduce((n, item) => n + item.value, 0));
         포함하지 않습니다.
       </p>
       <p>
-        집계는 이 창의 메모리에서만 유지합니다. 계정이나 서버가 바뀌거나 대화를
+        집계는 이 창의 메모리에서만 유지합니다. FACTOR 계정이 바뀌거나 대화를
         모두 지우거나 창을 닫으면 초기화됩니다.
       </p>
     </details>

@@ -85,44 +85,39 @@
 .account-connect > .account-copy {
   margin: 0;
 }
+/* A state is a word and its glyph in the state's colour: no pill, no dot. */
 .account-status {
+  --account-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.25'/%3E%3C/svg%3E");
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 6px;
-  min-height: 26px;
-  padding: 2px 10px 2px 9px;
-  border-radius: 13px;
-  background: var(--account-subtle);
-  color: #55585f;
-  font-size: 12px;
-  font-weight: 580;
-  line-height: 1.4;
+  gap: 5px;
+  color: #5f626a;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.5;
   white-space: nowrap;
 }
 .account-status::before {
   content: "";
   flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  width: 14px;
+  height: 14px;
   background: currentColor;
-  opacity: 0.75;
+  -webkit-mask: var(--account-glyph) center / contain no-repeat;
+  mask: var(--account-glyph) center / contain no-repeat;
 }
 .account-status[data-state="connected"] {
-  background: #e6f4ee;
-  color: #0b6a4c;
+  --account-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.25'/%3E%3Cpath d='m8.4 12.3 2.5 2.4 4.7-4.9'/%3E%3C/svg%3E");
+  color: #0f7a55;
 }
 .account-status[data-state="pending"] {
-  background: #fff3da;
-  color: #7a4c06;
-}
-.account-status[data-state="pending"]::before {
-  animation: account-pulse 1.2s ease-in-out infinite;
+  --account-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.25'/%3E%3Cpath d='M12 7.4V12l2.9 1.8'/%3E%3C/svg%3E");
+  color: #8f5a06;
 }
 .account-status[data-state="error"] {
-  background: #fbe9e7;
-  color: #93302a;
+  --account-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.25'/%3E%3Cpath d='M12 7.4v5.4'/%3E%3Cpath d='M12 16.4h.01'/%3E%3C/svg%3E");
+  color: #b03a2e;
 }
 /* A status line that stands alone below the head reads as plain text. */
 .account-connect > .account-status {
@@ -322,13 +317,40 @@
     padding: 16px;
   }
 }
-@keyframes account-pulse {
-  50% {
-    opacity: 0.25;
-  }
+/* A quiet button beside a row's menu: grey fill, no outline. */
+.account-tonal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: #f0f0f2;
+  color: #1b1c20;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
 }
-@media (prefers-reduced-motion: reduce) {
-  .account-status[data-state="pending"]::before {
-    animation: none;
+.account-tonal:hover:not(:disabled) {
+  background: #e6e6e9;
+}
+.account-tonal:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.account-tonal:focus-visible {
+  outline: 3px solid #5790e7;
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .account-status::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .account-tonal {
+    border: 1px solid ButtonText;
   }
 }

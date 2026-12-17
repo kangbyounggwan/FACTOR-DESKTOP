@@ -1,14 +1,16 @@
 import { computed, ref } from "vue";
 import type { Turn } from "./harness-contract";
 import type { LegacyChart } from "./legacy-cards";
-import type { ReportTable } from "./graph-preview";
+import type { BarView, ReportTable } from "./graph-preview";
 
 export interface ReportSection {
+  enterprise?: Turn["enterprise"];
   id: string;
   title: string;
   body: string;
   quantities?: { target: number; actual: number };
   visuals?: (ReportTable | LegacyChart)[];
+  bars?: BarView;
   guidance?: string[];
   description?: string;
 }
@@ -25,6 +27,10 @@ export interface DraftReport {
 
 export const canInclude = (t: Turn) =>
   t.phase === "done" &&
+  !t.scheduling &&
+  !t.clarification &&
+  !t.preview?.clarification &&
+  !t.skill &&
   !t.workdayNote?.scopeMismatch &&
   t.workdayNote?.review !== "unavailable" &&
   !t.preview?.choices.length &&
@@ -48,11 +54,18 @@ export function sectionFor(t: Turn): ReportSection {
   if (!canInclude(t)) throw Error("완료된 답변을 선택하세요.");
   const row: ReportSection = {
     id: t.id,
+    ...(t.enterprise
+      ? { enterprise: t.enterprise }
+      : t.source === "server"
+        ? { enterprise: "report" as const }
+        : {}),
     title: t.question,
     body: answerForExport(t),
   };
   if (
-    t.source === "server" &&
+    (t.source === "server" ||
+      t.enterprise === "company" ||
+      (t.enterprise === "gateway" && t.preview?.verifiedMetrics)) &&
     t.preview?.blocks?.length &&
     !t.preview.omitted &&
     !t.preview.noData &&
@@ -121,6 +134,18 @@ export function sectionFor(t: Turn): ReportSection {
     }
     if (complete && visuals.length) {
       row.visuals = visuals;
+      const bars =
+        t.enterprise === "gateway" && t.preview.verifiedMetrics?.bars;
+      if (bars)
+        row.bars = {
+          label: bars.label,
+          names: [...bars.names],
+          series: bars.series.map(({ label, values, texts }) => ({
+            label,
+            values: [...values],
+            texts: [...texts],
+          })),
+        };
       row.guidance = t.workdayNote?.cautions.slice() ?? [];
       row.description = t.workdayNote?.qualifyProse
         ? ""
@@ -212,6 +237,13 @@ export function useReportDrafts() {
     list.value = list.value.filter((d) => d.id !== id);
     if (id === selected.value) selected.value = "";
   }
+  function forget(target: NonNullable<Turn["enterprise"]>) {
+    // A mixed draft may also contain notes or a renamed title copied from the
+    // revoked source. Discard that document, keeping unrelated drafts.
+    for (const doc of list.value)
+      if (doc.sections.some((section) => section.enterprise === target))
+        remove(doc.id);
+  }
   function reset() {
     selected.value = "";
     list.value = [];
@@ -226,6 +258,7 @@ export function useReportDrafts() {
     restore,
     start,
     remove,
+    forget,
     reset,
   };
 }

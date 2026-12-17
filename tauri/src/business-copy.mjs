@@ -71,15 +71,14 @@ const sourceAlias = new RegExp(
   "(?<![A-Za-z0-9_])(" +
     source +
     ")" +
-    /[ \t]*[（(\[]([A-Za-z_\x60"'*][\w\x60"'*.$#\t ·,+/]{0,510})[）)\]]/u
-      .source,
+    /[ \t]*[（([]([A-Za-z_\x60"'*][\w\x60"'*.$#\t ·,+/]{0,510})[）)\]]/u.source,
   "giu",
 );
 const openSource = new RegExp(
   "(?<![A-Za-z0-9_])(" +
     source +
     ")" +
-    /[ \t]*[（(\[][\w\x60"'*.$#\t ·,+/]{0,512}$/u.source,
+    /[ \t]*[（([][\w\x60"'*.$#\t ·,+/]{0,512}$/u.source,
   "iu",
 );
 function sourceName(original, label, detail) {
@@ -185,7 +184,7 @@ function completeWords(text) {
     (all, word) => (publicCode.test(word) ? all : ""),
   );
   let end = text.length;
-  while (end && /[A-Za-z0-9_$#.\x60\[\]"]/u.test(text[end - 1])) end--;
+  while (end && /[A-Za-z0-9_$#.\x60[\]"]/u.test(text[end - 1])) end--;
   return end !== text.length && /[a-zA-Z_\x60]/u.test(text.slice(end))
     ? text.slice(0, end)
     : text;
@@ -212,8 +211,8 @@ function lineCopy(input, streaming = false) {
       publicCode.test(name) ? name : labelFor(name),
     )
     .replace(/[\x60＇]/gu, "")
-    .replace(/[\["']([a-zA-Z_][\w$#]*)[\]"'](?=\s*\.)/gu, "$1")
-    .replace(/(\.\s*)[\["']([a-zA-Z_][\w$#]*)[\]"']/gu, "$1$2")
+    .replace(/[["']([a-zA-Z_][\w$#]*)[\]"'](?=\s*\.)/gu, "$1")
+    .replace(/(\.\s*)[["']([a-zA-Z_][\w$#]*)[\]"']/gu, "$1$2")
     .replace(/(?<=\w)\*{1,2}(?=[._])|(?<=[._])\*{1,2}(?=\w)/gu, "");
   if (metadata.test(line.replaceAll("**", ""))) return "";
   // Single-word identifiers may be quoted, emphasized or part of a list.
@@ -221,7 +220,7 @@ function lineCopy(input, streaming = false) {
   const described = technicalContext.test(line);
   if (described)
     line = line.replace(
-      /[*"'‘“\[]{1,3}([a-zA-Z_][\w$#]*)[*"'’”\]]{1,3}/gu,
+      /[*"'‘“[]{1,3}([a-zA-Z_][\w$#]*)[*"'’”\]]{1,3}/gu,
       (_, name) => (publicCode.test(name) ? name : labelFor(name)),
     );
   if (/^(?:합계 줄 없음|목록 표 — 조회 결과 줄 그대로)/u.test(line.trim()))
@@ -555,6 +554,7 @@ function project(value, depth = 0) {
   let next;
   for (const [key, original] of Object.entries(value)) {
     if (internal.has(key) || key === "__proto__") continue;
+    // @report-web: preserve validated EIS navigation here.
     const item = project(original, depth + 1);
     if (item !== original) {
       next ??= { ...value };
@@ -590,21 +590,65 @@ function businessCards(list) {
     return [businessCard(card)];
   });
 }
-export function businessMessage(msg) {
+export function projectCards(list, visible) {
+  const safe = businessCards(list);
+  return visible ? inspectionCharts(safe) : safe;
+}
+
+// Routing keys are not displayed. Inspect each visible field without
+// rewriting a label into an unrelated reply or leaking an internal name.
+const routingCode = (value) =>
+  typeof value === "string" && /^[a-z][a-z0-9_]{0,79}$/u.test(value);
+function clarificationView(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { missing, ui_hints: hints, ...visible } = value;
+  if (Array.isArray(missing) && !missing.every(routingCode))
+    visible.missing = missing;
+  if (hints && typeof hints === "object") {
+    const { reason, render_mode: mode, option_cards: options, ...copy } = hints;
+    if (!routingCode(reason)) copy.reason = reason;
+    if (!routingCode(mode)) copy.render_mode = mode;
+    if (Array.isArray(options)) {
+      const semantic =
+        reason === "metric_meaning_ambiguous" &&
+        /^[0-9a-f-]{36}$/iu.test(hints.choice_id || "") &&
+        typeof hints.question === "string" &&
+        hints.question.trim();
+      copy.option_cards = options.map((option) => {
+        if (
+          !semantic ||
+          !routingCode(option?.name) ||
+          typeof option?.label !== "string" ||
+          !option.label.trim()
+        )
+          return option;
+        const next = { ...option };
+        delete next.name;
+        return next;
+      });
+    } else if (options != null) {
+      copy.option_cards = options;
+    }
+    visible.ui_hints = copy;
+  }
+  if (businessCard(visible) === visible) return value;
+  if (typeof visible.message !== "string") return null;
+  const message = businessText(visible.message).trim();
+  return { message: message || "조회 조건을 조금 더 자세히 알려 주세요." };
+}
+
+export function businessMessage(msg, readCards = projectCards) {
   if (msg?.role !== "assistant") return msg;
+  if (typeof readCards !== "function") readCards = projectCards;
   const copy = {
     ...msg,
     text: businessText(msg.text, msg.state === "streaming"),
   };
   if (msg.steps) copy.steps = msg.steps.map(publicStep).filter(Boolean);
-  if (msg.cards) copy.cards = inspectionCharts(businessCards(msg.cards));
-  if (msg.rawCards) copy.rawCards = businessCards(msg.rawCards);
+  if (msg.cards) copy.cards = readCards(msg.cards, true);
+  if (msg.rawCards) copy.rawCards = readCards(msg.rawCards, false);
   if (msg.clarification) {
-    // Never rewrite a routing action into a different question.
-    copy.clarification =
-      businessCard(msg.clarification) === msg.clarification
-        ? msg.clarification
-        : null;
+    copy.clarification = clarificationView(msg.clarification);
   }
   if (msg.doc?.title)
     copy.doc = { ...msg.doc, title: businessText(msg.doc.title) };

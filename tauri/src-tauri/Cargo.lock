@@ -827,7 +827,7 @@ dependencies = [
 
 [[package]]
 name = "factor-workspace"
-version = "0.8.4"
+version = "0.10.14"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -841,7 +841,10 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
+ "unicode-normalization",
  "url",
+ "webview2-com",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "zeroize",
 ]

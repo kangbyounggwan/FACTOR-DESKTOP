@@ -40,7 +40,7 @@ defineExpose({ focusSummary: () => heading.value?.focus() });
         <h2 id="site-status-name">사내 서버</h2>
         <p class="account" :data-on="model.authenticated">
           <i aria-hidden="true"></i
-          >{{ model.authenticated ? "로그인됨" : "로그인 필요" }}
+          >{{ model.authenticated ? "리포트 연결됨" : "리포트 연결 필요" }}
         </p>
       </div>
       <button
@@ -88,7 +88,7 @@ defineExpose({ focusSummary: () => heading.value?.focus() });
             model.opening
               ? "불러오는 중…"
               : !model.authenticated
-                ? "사내 로그인"
+                ? "리포트 연결 화면 열기"
                 : model.route === "history"
                   ? "보고서 이력"
                   : "리포트 대화"

@@ -23,6 +23,40 @@ pub enum Server {
         sha256: String,
     },
 }
+#[derive(Deserialize, Serialize, Clone, Debug, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportLogin {
+    pub client_id: String,
+    pub port: u16,
+}
+impl ReportLogin {
+    pub fn valid(&self, server: &Server) -> bool {
+        let Server::Http { url } = server else {
+            return false;
+        };
+        let Ok(u) = url::Url::parse(url) else {
+            return false;
+        };
+        // The signed MCP address is also the issuer. Never resolve an
+        // authorization or token endpoint from untrusted renderer input.
+        self.port >= 1024
+            && (1..=128).contains(&self.client_id.len())
+            && self
+                .client_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && u.scheme() == "https"
+            && u.as_str() == url
+            && u.path().ends_with("/mcp")
+            && u.path()[1..].split('/').all(|segment| {
+                !segment.is_empty()
+                    && segment
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+            })
+    }
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -30,12 +64,34 @@ pub struct Entry {
     pub server: Server,
     #[serde(default, rename = "readOnlyTools")]
     pub read_only_tools: Vec<String>,
+    /// Read tools of a company connection that the user's own Claude may
+    /// call through FACTOR, each call allowed by the user. Company data
+    /// reaches Claude only through the tools a signed policy names here.
+    #[serde(default, rename = "claudeTools", skip_serializing_if = "Vec::is_empty")]
+    pub claude_tools: Vec<String>,
     #[serde(
         default,
         rename = "seohanOAuth",
         skip_serializing_if = "Option::is_none"
     )]
     pub seohan_oauth: Option<crate::seohan::OAuth>,
+    #[serde(
+        default,
+        rename = "reportLogin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub report_login: Option<ReportLogin>,
+}
+/// Claude tools one company connection may open.
+pub const CLAUDE_TOOLS: usize = 8;
+/// A Claude tool name: a letter, then letters, digits, `_` or `-`, short
+/// enough that `mcp__factor__` and the name stay a valid model tool name.
+pub fn claude_tool_name(name: &str) -> bool {
+    let b = name.as_bytes();
+    (1..=48).contains(&b.len())
+        && b[0].is_ascii_alphabetic()
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -43,6 +99,8 @@ pub struct Entry {
 pub struct Profile {
     #[serde(default)]
     pub verification: bool,
+    #[serde(default)]
+    pub managed_companies: bool,
     #[serde(default)]
     pub site: bool,
     pub storage: Option<String>,
@@ -58,6 +116,16 @@ pub struct Profile {
     pub policy_status: String,
     #[serde(skip_deserializing)]
     pub policy_expires_at: Option<u64>,
+    #[serde(default)]
+    pub agent_link: AgentTools,
+}
+/// The vendor programs a build may open from AI 공급자 계정. Off unless the
+/// build profile turns them on.
+#[derive(Deserialize, Serialize, Clone, Copy, Default, Debug)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentTools {
+    pub claude: bool,
+    pub codex: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +151,61 @@ pub fn hidden(c: char) -> bool {
 }
 fn unclear(s: &str) -> bool {
     s.chars().any(|c| c.is_control() || hidden(c))
+}
+/// Claude Code or Codex as a server would let FACTOR's chat drive a
+/// signed-in vendor program. scripts/mcp-admin.mjs refuses the same entries.
+pub(crate) fn vendor_program(command: &str, args: &[String]) -> bool {
+    let file = |s: &str| s.rsplit(['\\', '/']).next().unwrap_or(s).to_lowercase();
+    let named = [
+        "claude.exe",
+        "claude.cmd",
+        "claude.ps1",
+        "codex.exe",
+        "codex.cmd",
+        "codex.ps1",
+        "codex.js",
+    ];
+    let shell = [
+        "cmd.exe",
+        "cmd",
+        "powershell.exe",
+        "powershell",
+        "pwsh.exe",
+        "pwsh",
+        "node.exe",
+        "node",
+    ];
+    // The npm packages, whatever file inside them is started, and their
+    // bare names as npx or npm exec take them, with a version or without.
+    let package = |s: &str| {
+        let s = s.to_lowercase().replace('\\', "/");
+        let bare = |name: &str| {
+            s.strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('@'))
+        };
+        s.contains("/@anthropic-ai/claude-code/")
+            || s.contains("/@openai/codex/")
+            || bare("@anthropic-ai/claude-code")
+            || bare("@openai/codex")
+    };
+    // A shell takes a whole command line in one argument: each of its
+    // words counts, its quotes aside.
+    let words: Vec<&str> = args
+        .iter()
+        .flat_map(|a| a.split_whitespace())
+        .map(|w| w.trim_matches(['"', '\'', '`']))
+        .collect();
+    let wrapped = shell.contains(&file(command).as_str())
+        || words.iter().any(|w| shell.contains(&file(w).as_str()));
+    named.contains(&file(command).as_str())
+        || package(command)
+        || words
+            .iter()
+            .any(|w| named.contains(&file(w).as_str()) || package(w))
+        || (wrapped
+            && words
+                .iter()
+                .any(|w| ["claude", "codex"].contains(&file(w).as_str())))
 }
 fn validate_server(s: &Server, require_hash: bool) -> Result<(), String> {
     match s {
@@ -126,6 +249,9 @@ fn validate_server(s: &Server, require_hash: bool) -> Result<(), String> {
             {
                 return Err("로컬 실행 파일의 절대 경로와 인수를 확인하세요.".into());
             }
+            if vendor_program(command, args) {
+                return Err("Claude Code와 Codex는 MCP 서버로 연결할 수 없습니다.".into());
+            }
             if (require_hash || !sha256.is_empty())
                 && (sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()))
             {
@@ -150,6 +276,32 @@ fn validate_entries(entries: &[Entry]) -> Result<(), String> {
             return Err("서버 이름이 잘못되었거나 중복되었습니다.".into());
         }
         validate_server(&e.server, true)?;
+        if e.read_only_tools.iter().any(|t| t == "ask_factory")
+            && (e.read_only_tools.len() != 1
+                || !matches!(e.server, Server::Http { .. })
+                || e.seohan_oauth.is_some()
+                || entries.iter().filter(|r| r.server == e.server).count() != 1)
+        {
+            return Err("기업 조회는 기업별 HTTPS 주소와 단독 조회 권한이 필요합니다.".into());
+        }
+        if let Some(login) = &e.report_login {
+            if e.read_only_tools != ["ask_factory"] || !login.valid(&e.server) {
+                return Err("리포트 MCP 연결 설정을 확인하세요.".into());
+            }
+        }
+        // Claude reads company data through the company's own connection
+        // only, never through its whole-answer tool.
+        if !e.claude_tools.is_empty() {
+            let mut seen = std::collections::HashSet::new();
+            if e.read_only_tools != ["ask_factory"]
+                || e.claude_tools.len() > CLAUDE_TOOLS
+                || e.claude_tools
+                    .iter()
+                    .any(|t| t == "ask_factory" || !claude_tool_name(t) || !seen.insert(t))
+            {
+                return Err("Claude 조회 도구는 기업 조회 연결에 이름으로만 지정합니다.".into());
+            }
+        }
         if let Some(auth) = &e.seohan_oauth {
             if has_seohan
                 || !auth.valid(e)
@@ -204,6 +356,17 @@ fn verify(bytes: &[u8], key: &str, now: u64, track: &str) -> Result<Policy, Stri
         return Err("expired".into());
     }
     validate_entries(&policy.approved).map_err(|_| "invalidEntries")?;
+    if track != "cloud" && policy.approved.iter().any(|e| e.report_login.is_some()) {
+        return Err("invalidEntries".into());
+    }
+    if track == "cloud"
+        && policy
+            .approved
+            .iter()
+            .any(|e| e.seohan_oauth.is_none() && e.read_only_tools != ["ask_factory"])
+    {
+        return Err("invalidEntries".into());
+    }
     Ok(policy)
 }
 fn read_policy(path: &Path, key: &str, now: u64, track: &str) -> Result<Policy, String> {
@@ -219,6 +382,42 @@ fn read_policy(path: &Path, key: &str, now: u64, track: &str) -> Result<Policy, 
         .read_to_end(&mut bytes)
         .map_err(|_| "unreadable")?;
     verify(&bytes, key, now, track)
+}
+
+/// Account discovery can supply one signed report connector. A device policy,
+/// even an empty, malformed or expired one, remains authoritative.
+pub(crate) fn accepts_account_policy(p: &Profile) -> bool {
+    p.track == "cloud"
+        && p.managed_companies
+        && p.policy_key.is_some()
+        && p.policy_status == "missing"
+        && p.approved.is_empty()
+}
+
+pub(crate) fn apply_account_policy(p: &mut Profile, bytes: &[u8], now: u64) -> Result<(), String> {
+    if !accepts_account_policy(p) {
+        return Err("devicePolicy".into());
+    }
+    let policy = verify(
+        bytes,
+        p.policy_key.as_deref().ok_or("missingKey")?,
+        now,
+        "cloud",
+    )?;
+    let [entry] = policy.approved.as_slice() else {
+        return Err("invalidEntries".into());
+    };
+    if !matches!(entry.server, Server::Http { .. })
+        || entry.report_login.is_none()
+        || entry.seohan_oauth.is_some()
+        || entry.read_only_tools != ["ask_factory"]
+    {
+        return Err("invalidEntries".into());
+    }
+    p.approved = policy.approved;
+    p.policy_expires_at = Some(policy.expires);
+    p.policy_status = "valid".into();
+    Ok(())
 }
 
 // The deployed policy has precedence, even if it expired or was revoked by
@@ -265,6 +464,13 @@ impl Profile {
             let result = deployed_policy(directory, fallback, key, now, &p.track);
             p.approved.clear();
             match result {
+                Ok(policy)
+                    if p.track == "cloud"
+                        && !p.managed_companies
+                        && policy.approved.iter().any(|e| e.seohan_oauth.is_some()) =>
+                {
+                    p.policy_status = "invalidEntries".into();
+                }
                 Ok(policy) => {
                     p.policy_expires_at = Some(policy.expires);
                     p.policy_status = if policy.approved.is_empty() {
@@ -277,7 +483,7 @@ impl Profile {
                 }
                 Err(status) => p.policy_status = status,
             }
-        } else if p.track != "cloud" {
+        } else if p.track != "cloud" || p.managed_companies {
             p.approved.clear();
             p.policy_status = "missingKey".into();
         }
@@ -314,12 +520,11 @@ impl Profile {
         {
             return Err("서한 지표는 업무 대화에서 브라우저 로그인 후 조회하세요.".into());
         }
-        if (self.track != "cloud" || self.policy_key.is_some())
-            && !self.approved.iter().any(|e| &e.server == s)
-        {
-            return Err("서한 관리자가 승인한 서버만 연결할 수 있습니다.".into());
+        let managed = self.track != "cloud" || self.policy_key.is_some() || self.managed_companies;
+        if managed && !self.approved.iter().any(|e| &e.server == s) {
+            return Err("관리자가 승인한 서버만 연결할 수 있습니다.".into());
         }
-        validate_server(s, self.track != "cloud" || self.policy_key.is_some())?;
+        validate_server(s, managed)?;
         if let Server::Stdio {
             command, sha256, ..
         } = s
@@ -362,13 +567,23 @@ pub(crate) fn lock_program(path: &Path, sha256: &str) -> Result<fs::File, String
     Ok(file)
 }
 #[cfg(test)]
-pub(crate) fn verified_fixture(bytes: &[u8], key: &str) -> Result<Profile, String> {
-    let mut p: Profile = serde_json::from_str(include_str!("../../profiles/seohan.json")).unwrap();
+pub(crate) fn verified_test_policy(
+    bytes: &[u8],
+    key: &str,
+    track: &str,
+) -> Result<Profile, String> {
+    let mut p: Profile = serde_json::from_str(if track == "cloud" {
+        include_str!("../../profiles/cloud.json")
+    } else {
+        include_str!("../../profiles/seohan.json")
+    })
+    .unwrap();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs();
     let policy = verify(bytes, key, now, &p.track)?;
+    p.managed_companies = track == "cloud";
     p.policy_key = Some(key.into());
     p.approved = policy.approved;
     p.policy_status = "valid".into();
@@ -391,6 +606,83 @@ mod tests {
                 .unwrap(),
             hex::encode(key.verifying_key().as_bytes()),
         )
+    }
+    #[test]
+    fn account_discovery_keeps_device_policy_precedence_and_verifies_signatures() {
+        let entry = serde_json::json!({
+            "name":"Report","server":{"type":"http","url":"https://example.invalid/report/mcp"},
+            "readOnlyTools":["ask_factory"],
+            "reportLogin":{"clientId":"factor-desktop","port":41792}
+        });
+        let (raw, key) =
+            signed(serde_json::json!({"track":"cloud","expires":500,"approved":[entry.clone()]}));
+        let mut p = isolated_profile();
+        p.track = "cloud".into();
+        p.managed_companies = true;
+        p.policy_key = Some(key);
+        p.approved.clear();
+        for status in [
+            "invalidFormat",
+            "validEmpty",
+            "expired",
+            "unreadable",
+            "invalidSignature",
+        ] {
+            p.policy_status = status.into();
+            assert!(apply_account_policy(&mut p, &raw, 100).is_err());
+        }
+        p.policy_status = "missing".into();
+        let mut modified = raw.clone();
+        modified[15] ^= 1;
+        assert!(apply_account_policy(&mut p, &modified, 100).is_err());
+        assert!(apply_account_policy(&mut p, &raw, 500).is_err());
+        let mut generic = entry;
+        generic.as_object_mut().unwrap().remove("reportLogin");
+        let (generic, _) =
+            signed(serde_json::json!({"track":"cloud","expires":500,"approved":[generic]}));
+        assert!(apply_account_policy(&mut p, &generic, 100).is_err());
+        apply_account_policy(&mut p, &raw, 100).unwrap();
+        assert_eq!(p.approved.len(), 1);
+        assert_eq!(p.policy_status, "valid");
+        assert_eq!(p.policy_expires_at, Some(500));
+    }
+    #[test]
+    fn report_login_is_cloud_only_pinned_and_dedicated() {
+        use serde_json::json;
+        let entry = json!({
+            "name":"서한 리포트",
+            "server":{"type":"http","url":"https://example.invalid/report/mcp"},
+            "readOnlyTools":["ask_factory"],
+            "reportLogin":{"clientId":"factor-desktop","port":41792}
+        });
+        let check = |entry: serde_json::Value, track: &str| {
+            let (raw, key) = signed(json!({"track":track,"expires":500,"approved":[entry]}));
+            verify(&raw, &key, 100, track).is_ok()
+        };
+        assert!(check(entry.clone(), "cloud"));
+        assert!(!check(entry.clone(), "seohan"));
+        for (path, value) in [
+            ("/server/url", json!("http://example.invalid/report/mcp")),
+            ("/server/url", json!("https://example.invalid/report/mcp/")),
+            (
+                "/server/url",
+                json!("https://example.invalid/report/mcp?x=1"),
+            ),
+            ("/server/url", json!("https://example.invalid/%2e/mcp")),
+            ("/server/url", json!("https://example.invalid/report")),
+            ("/readOnlyTools", json!(["ask_factory", "extra"])),
+            ("/readOnlyTools", json!(["extra"])),
+            ("/reportLogin/clientId", json!("has space")),
+            ("/reportLogin/port", json!(80)),
+            (
+                "/reportLogin",
+                json!({"clientId":"company","port":41792,"token":"forbidden"}),
+            ),
+        ] {
+            let mut changed = entry.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(!check(changed, "cloud"), "{path}");
+        }
     }
     #[test]
     fn portable_policy_is_signed_restricted_and_never_masks_a_deployed_policy() {
@@ -485,6 +777,59 @@ mod tests {
         assert!(p.authorize_read_only(&server, "read").is_err());
     }
     #[test]
+    fn claude_tools_open_named_reads_of_a_company_connection_only() {
+        let company = |tools: serde_json::Value| -> Vec<Entry> {
+            serde_json::from_value(serde_json::json!([{"name":"회사",
+                "server":{"type":"http","url":"https://org.invalid/mcp"},
+                "readOnlyTools":["ask_factory"],"claudeTools":tools}]))
+            .unwrap()
+        };
+        let ok = company(serde_json::json!(["metric_catalog", "query_metric"]));
+        assert!(validate_entries(&ok).is_ok());
+        assert_eq!(ok[0].claude_tools, ["metric_catalog", "query_metric"]);
+        assert!(validate_entries(&company(serde_json::json!([]))).is_ok());
+        for bad in [
+            serde_json::json!(["ask_factory"]),
+            serde_json::json!(["query_metric", "query_metric"]),
+            serde_json::json!(["query.metric"]),
+            serde_json::json!(["9metric"]),
+            serde_json::json!(["x".repeat(49)]),
+            serde_json::json!((0..9).map(|i| format!("t{i}")).collect::<Vec<_>>()),
+        ] {
+            assert!(validate_entries(&company(bad.clone())).is_err(), "{bad}");
+        }
+        // Not on a generic, a program or a Seohan OAuth entry.
+        let generic: Vec<Entry> = serde_json::from_value(serde_json::json!([{"name":"ERP",
+            "server":{"type":"http","url":"https://erp.invalid/mcp"},
+            "readOnlyTools":["read"],"claudeTools":["read"]}]))
+        .unwrap();
+        assert!(validate_entries(&generic).is_err());
+        let seohan: Vec<Entry> = serde_json::from_value(serde_json::json!([{"name":"pilot",
+            "server":{"type":"http","url":"https://pilot.invalid/api/chat/seohan-mcp"},
+            "readOnlyTools":["seohan_catalog"],"claudeTools":["seohan_catalog"],
+            "seohanOAuth":{"issuer":"https://login.invalid","clientId":"client_1","port":41791}}]))
+        .unwrap();
+        assert!(validate_entries(&seohan).is_err());
+        // A signed cloud policy carries them; the renderer sees the names.
+        let (bytes, key) = signed(
+            serde_json::json!({"track":"cloud","expires":4000,"approved":[
+            {"name":"회사","server":{"type":"http","url":"https://org.invalid/mcp"},
+             "readOnlyTools":["ask_factory"],"claudeTools":["query_metric"]}]}),
+        );
+        let policy = verify(&bytes, &key, 1, "cloud").unwrap();
+        assert_eq!(policy.approved[0].claude_tools, ["query_metric"]);
+        let shown = serde_json::to_value(&policy.approved[0]).unwrap();
+        assert_eq!(shown["claudeTools"], serde_json::json!(["query_metric"]));
+        let plain = serde_json::to_value(&ok[0]).unwrap();
+        assert!(
+            serde_json::to_value(company(serde_json::json!([])).remove(0))
+                .unwrap()
+                .get("claudeTools")
+                .is_none()
+        );
+        assert!(plain.get("claudeTools").is_some());
+    }
+    #[test]
     fn server_validation_matches_signer_boundaries() {
         for url in [
             "https://example.org?",
@@ -551,7 +896,9 @@ mod tests {
             name: "local".into(),
             server: server.clone(),
             read_only_tools: vec!["read".into()],
+            claude_tools: vec![],
             seohan_oauth: None,
+            report_login: None,
         }];
         (p, server)
     }
@@ -615,7 +962,9 @@ mod tests {
             name: "ERP".into(),
             server: good.clone(),
             read_only_tools: vec![],
+            claude_tools: vec![],
             seohan_oauth: None,
+            report_login: None,
         });
         assert!(p.authorize(&good).is_ok());
         assert!(p
@@ -626,6 +975,10 @@ mod tests {
         p.track = "cloud".into();
         p.policy_key = None;
         p.approved.clear();
+        p.managed_companies = true;
+        assert!(p.authorize(&good).is_err());
+        assert!(p.authorize(&Server::Builtin).is_ok());
+        p.managed_companies = false;
         assert!(p.authorize(&good).is_ok());
         for s in [
             "http://example.org",

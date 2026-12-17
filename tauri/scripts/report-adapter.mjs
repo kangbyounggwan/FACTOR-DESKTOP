@@ -77,7 +77,7 @@ export function reportAdapterPlugin({seohanSite = false} = {}) {
     'generate',
   ]
   return {
-    name: 'factor-report-isolated-adapter-0.8.4',
+    name: 'factor-report-isolated-adapter-0.9.0',
     enforce: 'pre',
     resolveId(id, importer) {
       if (seohanSite && id === 'virtual:seohan-site') return '\0' + id
@@ -404,6 +404,7 @@ async function loadMethods() {
         )
       } else if (path.endsWith('/src/components/auth/AuthShell.vue')) {
         kind = 'login'
+        code = replace(code, '<div class="auth-card">', '<div class="auth-card"><div class="connector-caption" data-testid="report-enrollment">서한 MCP 등록</div>', 'registration label')
         code = replace(
           code,
           '</style>',
@@ -412,7 +413,7 @@ async function loadMethods() {
 .auth-shell { display:flex; justify-content:center; background:white; }
 .auth-shell .auth-brand { display:none; }
 .auth-side { width:min(100%, 440px); padding:20px; margin:auto; }
-.auth-card { gap:12px; }
+.auth-card { gap:12px; }\n.connector-caption { text-align:center; color:#52525b; font-weight:600; font-size:14px; }
 </style>`,
           'embedded login',
         )

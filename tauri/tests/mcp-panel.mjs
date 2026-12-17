@@ -100,7 +100,7 @@ try {
     assert.equal(await catalogRows.count(), count);
     assert.equal(await catalogTotal.innerText(), String(count));
   };
-  await page.getByRole("button", { name: "FACTOR 로그인" }).waitFor();
+  await page.getByRole("button", { name: "서한 리포트 연결 위치로 이동" }).waitFor();
   await total(0);
   assert.equal(await page.getByLabel("기본 MCP 검색").count(), 0);
   await page.evaluate(() =>

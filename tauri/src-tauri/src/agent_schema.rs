@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-fn digest(schema: &Map<String, Value>) -> String {
+pub(crate) fn digest(schema: &Map<String, Value>) -> String {
     let mut v = Value::Object(schema.clone());
     v.sort_all_objects();
     hex::encode(Sha256::digest(serde_json::to_vec(&v).expect("JSON value")))
@@ -128,6 +128,43 @@ fn matches_schema(schema: &Map<String, Value>, args: &Map<String, Value>) -> boo
         })
 }
 
+/// Whether `check` can hold arguments to this input schema at all: a flat
+/// object of plain fields, each required name among them.
+pub(crate) fn supported(schema: &Map<String, Value>) -> bool {
+    if schema.get("type").and_then(Value::as_str) != Some("object")
+        || !schema.iter().all(|(key, v)| match key.as_str() {
+            "type" | "title" | "description" | "$schema" => v.is_string(),
+            "properties" => v.is_object(),
+            "additionalProperties" => v.is_boolean(),
+            "required" => v.is_array(),
+            _ => false,
+        })
+    {
+        return false;
+    }
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
+        return false;
+    };
+    let mut unique = BTreeSet::new();
+    let required = schema
+        .get("required")
+        .and_then(Value::as_array)
+        .is_none_or(|keys| {
+            keys.iter().all(|key| {
+                key.as_str()
+                    .is_some_and(|name| unique.insert(name) && properties.contains_key(name))
+            })
+        });
+    required
+        && properties.len() <= 32
+        && properties.iter().all(|(k, s)| {
+            !k.is_empty()
+                && visible(k)
+                && !matches!(k.as_str(), "__proto__" | "prototype" | "constructor")
+                && field(s, None)
+        })
+}
+
 pub fn check(
     schema: &Map<String, Value>,
     args: &Map<String, Value>,
@@ -193,6 +230,33 @@ mod tests {
             let s = json!({"type":"object","properties":{"x":unsupported}});
             let s = s.as_object().unwrap();
             assert!(check(s, &Map::new(), &digest(s)).is_err());
+        }
+    }
+    #[test]
+    fn supported_schemas_are_flat_objects_of_plain_fields() {
+        let fastmcp = json!({"type":"object","title":"query_metricArguments","properties":{
+            "metric":{"type":"string","enum":["defect_rate","output"],"title":"Metric"},
+            "period":{"type":"string","enum":["yesterday","last_7d"],"default":"yesterday"},
+            "line":{"type":"string","maxLength":40,"default":""},
+            "limit":{"type":"integer","minimum":1,"maximum":50,"default":10}},
+            "required":["metric"],"additionalProperties":false});
+        assert!(supported(fastmcp.as_object().unwrap()));
+        assert!(supported(
+            json!({"type":"object","properties":{}})
+                .as_object()
+                .unwrap()
+        ));
+        for bad in [
+            json!({"type":"object"}),
+            json!({"type":"array","properties":{}}),
+            json!({"type":"object","properties":{"x":{"type":"string"}},"required":["y"]}),
+            json!({"type":"object","properties":{"x":{"type":"string"}},"required":["x","x"]}),
+            json!({"type":"object","properties":{"x":{"anyOf":[{"type":"string"},{"type":"null"}]}}}),
+            json!({"type":"object","properties":{"x":{"type":"array","items":{"type":"string"}}}}),
+            json!({"type":"object","properties":{"x":{"type":"string","pattern":"^a$"}}}),
+            json!({"type":"object","properties":{"x":{"type":"string"}},"$defs":{}}),
+        ] {
+            assert!(!supported(bad.as_object().unwrap()), "{bad}");
         }
     }
     #[test]

@@ -112,6 +112,12 @@ try {
       async invoke(cmd, args) {
         const q = window.qa;
         q.calls.push(cmd);
+        if (cmd === "factor_boot")
+          return {
+            options: { providers: [], emailEnabled: true, signupEnabled: true },
+            account: {email:"tester@example.invalid",provider:"email",generation:1},
+          };
+        if (cmd === "factor_pulse") return;
         if (cmd === "workspace")
           return {
             ...p,
@@ -192,7 +198,7 @@ try {
   await page.goto(fixture);
   await id("settings").click();
   await expect(site).toContainText("5개 중 3개 통과");
-  await expect(site.locator(".account")).toHaveText("로그인됨");
+  await expect(site.locator(".account")).toHaveText("리포트 연결됨");
   await expect(site.locator(".group li")).toHaveCount(5);
   await expect(site.locator('[data-check="chat"] .ms')).toBeEmpty();
   const local =
@@ -289,10 +295,13 @@ try {
   await page.goto(fixture + "?signed-out");
   await id("settings").click();
   await expect(site).toContainText("5개 중 3개 통과");
-  await expect(id("open-pending")).toHaveText("사내 로그인");
+  await expect(id("open-pending")).toHaveText("리포트 연결 화면 열기");
   await id("open-pending").click();
+  await expect(id("register-report")).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => qa.routes), []);
+  await id("register-report").click();
   await page.waitForFunction(() => qa.routes.length > 0);
-  assert.deepEqual(await page.evaluate(() => qa.routes), ["history"]);
+  assert.deepEqual(await page.evaluate(() => qa.routes), ["register"]);
   // The editable deployment presents the address form in the same rail.
   await page.goto(fixture + "?manual");
   await id("composer").fill("검사 질문 초안");
@@ -428,7 +437,8 @@ try {
       return save.call(this, name, value);
     };
   });
-  await id("composer-plugins").click();
+  await id("chat-source").click();
+  await id("chat-source-manage").click();
   await id("settings-appearance").click();
   await id("chat-accent-green").click();
   await expect(id("preferences-error")).toBeVisible();

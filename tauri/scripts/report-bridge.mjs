@@ -1,4 +1,5 @@
-import { projectCard, projectGlossaryChecks, validDocumentId } from '../src/legacy-schema.mjs'
+import { projectCard, projectTable, comparison, projectGlossaryChecks, readTaskSuggestion, validDocumentId, projectClarification, choiceText } from '../src/legacy-schema.mjs'
+import { businessText } from '../src/business-copy.mjs'
 import { tracePacket, traceStep } from '../src/tool-activity.mjs'
 // Narrow report-window transport. Assistant prose is never interpreted as a tool call.
 // Native contract (0.7.0): trust report_event only from the report window. A false
@@ -64,79 +65,13 @@ function chatFailure(error, phase) {
   return '답변을 받지 못했습니다. 로그인과 연결 상태를 확인해 주세요.'
 }
 
-// Only project what a reader can see. Raw rows, tool arguments, links, markup,
-// account fields and image bytes stay out of previews. Only the narrow NCR
-// photo references in legacy-schema may be handed to the native image reader.
-const displayString = (v, limit = 100) =>
-  typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, limit) : ''
-function displayCell(v, kind) {
-  if (typeof v === 'number' && Number.isFinite(v)) {
-    return String(v) + (kind === 'rate' ? '%' : '')
-  }
-  return displayString(v, 160) || '—'
-}
-function projectTable(p) {
-  if (p?.type !== 'table' || !Array.isArray(p.columns) || !p.columns.length || !Array.isArray(p.rows)) return
-  const columns = p.columns.slice(0, 12)
-  if (!columns.every((c) => typeof c?.key === 'string' && c.key && displayString(c.label))) return
-  const sub = displayString(p.sub_label)
-  const values = (cells) => columns.map((c) =>
-    displayCell(cells && Object.hasOwn(cells, c.key) ? cells[c.key] : null, c.kind))
-  const rows = p.rows.slice(0, 100).map((r) =>
-    [displayCell(r?.group), ...(sub ? [displayCell(r?.sub)] : []), ...values(r?.cells)])
-  const count = Number.isSafeInteger(p.row_count) ? Math.max(p.row_count, p.rows.length) : p.rows.length
-  return {
-    ref: Number.isSafeInteger(p.ref) && p.ref > 0 ? p.ref : 0,
-    title: displayString(p.title) || '조회 결과',
-    headers: [displayString(p.group_label) || '구분', ...(sub ? [sub] : []), ...columns.map((c) => displayString(c.label))],
-    rows,
-    total: p.total && typeof p.total === 'object' && !Array.isArray(p.total)
-      ? ['합계', ...(sub ? [''] : []), ...values(p.total)] : [],
-    note: displayString(p.total_note, 160),
-    count,
-    partial: count > rows.length || p.columns.length > columns.length,
-  }
-}
-// Keep an isolated, bounded set of display values. Different rows may have
-// different metrics, and the same metric need not occupy the same position.
-function comparison(p) {
-  if (p?.type !== 'comparison' || !Array.isArray(p.items) || !p.items.length) return
-  const columns = new Set()
-  const items = p.items.slice(0,100)
-  const rows = []
-  for (const item of items) {
-    const name = displayString(item?.name,160)
-    if (!name || !Array.isArray(item.metrics) || item.metrics.length > 12) return
-    const row = new Map()
-    for (const metric of item.metrics) {
-      const label = displayString(metric?.label)
-      if (!label || label !== metric.label.trim() || row.has(label) ||
-        ['__proto__','prototype','constructor'].includes(label)) return
-      columns.add(label)
-      if (columns.size > 12) return
-      const unit = typeof metric.unit === 'string' ? metric.unit.trim() : ''
-      if (unit && !/^[A-Za-z가-힣%℃°₩$€][A-Za-z가-힣0-9%℃°₩$€/·.²³]{0,15}$/u.test(unit)) return
-      const value = metric.value
-      if (typeof value === 'string' && value.length > 160) return
-      let text = displayCell(value,unit ? undefined : metric.kind)
-      if (unit && text !== '—' && /^[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(text))
-        text += (/^[A-Za-z]/.test(unit) ? ' ' : '') + unit
-      if (text.length > 160) return
-      row.set(label,text)
-    }
-    rows.push({name,row})
-  }
-  if (!columns.size) return
-  const labels = [...columns]
-  return {
-    ref: Number.isSafeInteger(p.ref) && p.ref > 0 ? p.ref : 0,
-    headers:['구분', ...labels],
-    rows:rows.map(({name,row}) => [name,...labels.map(label=>row.get(label) ?? '—')]),
-    title:displayString(p.title)||'조회 결과', total:[], note:'', count:p.items.length,partial:p.items.length>items.length,
-    ...(p.presentation !== 'table' && p.display !== 'utilization_donuts' ? {comparison:true} : {})
-  }
-}
 function appendCard(job, p) {
+  if (p?.type === 'task_suggestion') {
+    // A duplicate or invalid suggestion cannot replace an earlier decision.
+    const task = readTaskSuggestion(p.task)
+    job.suggestion = job.suggestion === undefined && task ? task : null
+    return true
+  }
   if (p?.type === 'choice') {
     const checks = projectGlossaryChecks(p)
     if (!checks || job.checks) return false
@@ -170,8 +105,9 @@ function appendCard(job, p) {
   return true
 }
 function presentation(job) {
-  const { choices, blocks, omitted, noData, checks } = job
-  if (!choices.length && !blocks.length && !omitted && !noData && !checks) return
+  const { choices, blocks, omitted, noData, checks, clarificationFields } = job
+  const suggestion = !choices.length && !noData && !checks && !job.clarification && job.suggestion
+  if (!choices.length && !blocks.length && !omitted && !noData && !checks && !suggestion && !clarificationFields) return
   const display = { choices, tables: [], omitted, noData }
   const encoder = new TextEncoder()
   for (const [index,block] of blocks.entries()) {
@@ -184,6 +120,13 @@ function presentation(job) {
     }
   }
   // Keep evidence intact if an optional follow-up would exceed the IPC budget.
+  if (clarificationFields) {
+    display.clarification = clarificationFields
+    if (encoder.encode(JSON.stringify(display)).length > 65536) {
+      delete display.clarification
+      display.omitted = true
+    }
+  }
   if (checks) {
     display.checks = checks
     if (encoder.encode(JSON.stringify(display)).length > 65536) {
@@ -191,9 +134,13 @@ function presentation(job) {
       display.omitted = true
     }
   }
+  if (suggestion) {
+    display.task = suggestion
+    if (encoder.encode(JSON.stringify(display)).length > 65536) delete display.task
+  }
   return JSON.stringify(display)
 }
-const freshPresentation = () => ({ choices: [], checks: undefined, blocks: [], links:new Map(), cardBytes:0, omitted: false, noData: false })
+const freshPresentation = () => ({ choices: [], clarificationFields: undefined, checks: undefined, suggestion: undefined, blocks: [], links:new Map(), cardBytes:0, omitted: false, noData: false })
 export function createReportBridge({ getSession, resetAuth, syncAuth = resetAuth, buildBody, stream, emit, remember }) {
   let identity
   let epoch = 0
@@ -320,9 +267,11 @@ export function createReportBridge({ getSession, resetAuth, syncAuth = resetAuth
           } else if (event.type === 'clarification' && typeof p?.message === 'string') {
             job.clarification = p.message
             // Offer editable suggestions only. Do not dispatch them as actions.
+            job.choices = []
+            job.clarificationFields = projectClarification(p, s => s === businessText(s))
             if (Array.isArray(p.examples))
               job.choices = [...new Set(p.examples.slice(0, 8).filter((v) =>
-                typeof v === 'string' && v.trim() && v.length <= 350 && displayString(v,350) === v
+                choiceText(v) && businessText(v) === v && !job.clarificationFields?.options.some(o => o.value === v)
               ))].slice(0, 4)
           } else if (event.type === 'done' && p?.status === 'no_data') {
             job.noData = true

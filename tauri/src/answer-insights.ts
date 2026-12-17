@@ -252,6 +252,50 @@ function describeTarget(result: AnswerInsight, t: ReportTable) {
   return true;
 }
 
+// A group can span several lines or inspection items. Qualify repeated
+// groups using a displayed dimension, never a staff identifier or measure.
+function rowLabels(t: ReportTable) {
+  const groups = t.rows.map((row) =>
+    emptyValue(row[0]) ? "구분 미표시" : row[0],
+  );
+  if (new Set(groups).size === groups.length) return groups;
+  const qualify = (labels: string[]) => {
+    const seen = new Set<string>();
+    const duplicate = new Set<string>();
+    for (const label of labels) {
+      if (seen.has(label)) duplicate.add(label);
+      seen.add(label);
+    }
+    return labels.map((label, index) =>
+      duplicate.has(label) ? label + " · " + (index + 1) + "행" : label,
+    );
+  };
+  let best = groups;
+  let distinct = new Set(groups).size;
+  for (let i = 1; i < t.headers.length; i++) {
+    const key = clean(t.headers[i]);
+    if (
+      idLike.test(key) ||
+      !/(라인|공정|품목|공장|구분|항목|설비|분류|근무조|교대|제품|작업장)(명|이름|유형|구분)?$/u.test(
+        key,
+      )
+    )
+      continue;
+    const labels = t.rows.map((row, n) =>
+      row[i] && !emptyValue(row[i]) && row[i] !== groups[n]
+        ? groups[n] + " · " + row[i]
+        : groups[n],
+    );
+    const count = new Set(labels).size;
+    if (count > distinct) {
+      best = labels;
+      distinct = count;
+    }
+    if (distinct === groups.length) return best;
+  }
+  return qualify(best);
+}
+
 function describeMeasure(result: AnswerInsight, t: ReportTable) {
   const candidates = t.headers
     .map((name, i) => ({ name, i, key: clean(name) }))
@@ -261,9 +305,10 @@ function describeMeasure(result: AnswerInsight, t: ReportTable) {
         Number(/불량|^NG|실적/i.test(b.key)) -
         Number(/불량|^NG|실적/i.test(a.key)),
     );
+  const labels = rowLabels(t);
   for (const { name, i } of candidates) {
-    const data = t.rows.map((r) => ({
-      group: emptyValue(r[0]) ? "구분 미표시" : r[0],
+    const data = t.rows.map((r, row) => ({
+      group: labels[row],
       v: read(r[i], name),
     }));
     const complete = data.filter((r): r is { group: string; v: Reading } =>
@@ -405,7 +450,11 @@ function describeInspections(result: AnswerInsight, t: ReportTable) {
     );
   return true;
 }
-function describeTable(result: AnswerInsight, t: ReportTable) {
+function describeTable(
+  result: AnswerInsight,
+  t: ReportTable,
+  narrated: boolean,
+) {
   result.evidence.push(
     { label: "조회 기준", value: t.title },
     {
@@ -456,6 +505,9 @@ function describeTable(result: AnswerInsight, t: ReportTable) {
     );
     return;
   }
+  // A comparison already explained by the server needs no second, inferred
+  // headline. Keep the evidence and any data-quality cautions above.
+  if (t.comparison && narrated) return;
   if (describeInspections(result, t)) return;
   // Some SPC summaries start with a quantity ("총건수 | NG건수"), not a
   // dimension. A numeric part number, however, is still a valid dimension.
@@ -645,10 +697,14 @@ export function describeAnswer(value: GraphPreview): AnswerInsight | undefined {
       "집계 기간이 섞여 있어 그래프의 최대·최소를 비교하지 않았습니다.";
   }
   if (tables.length)
-    describeTable(result, {
-      ...tables[0],
-      headers: reportHeadings(tables[0].headers),
-    });
+    describeTable(
+      result,
+      {
+        ...tables[0],
+        headers: reportHeadings(tables[0].headers),
+      },
+      typeof value.blocks[0] === "string" && !!value.blocks[0].trim(),
+    );
   if (charts.length) describeChart(result, displayChart(charts[0]));
   if (tables.length > 1 || charts.length > 1)
     result.evidence.push({

@@ -1,5 +1,6 @@
 import type { Entry, Profile, Reply, SeohanOAuth } from "./api";
 import type { Plan } from "./planner";
+import type { BarView, GraphPreview } from "./graph-preview";
 
 const captions = {
   process_defect_ppm: ["공정불량", "PPM"],
@@ -42,7 +43,9 @@ type Configured = Entry & {
 };
 export function seohanEntry(p?: Profile): Configured | undefined {
   if (
-    p?.track !== "seohan" ||
+    !p ||
+    (p.track !== "seohan" &&
+      !(p.track === "cloud" && p.managedCompanies && p.policyExpiresAt)) ||
     p.policyStatus !== "valid" ||
     !p.policyKey ||
     (p.policyExpiresAt != null && p.policyExpiresAt * 1000 <= Date.now())
@@ -235,7 +238,7 @@ function describe(row: Record<string, unknown>) {
   );
   return row.scope_ref + " · " + title;
 }
-function line(row: Record<string, unknown>) {
+function period(row: Record<string, unknown>) {
   check(
     typeof row.month === "string" &&
       periodPattern.test(row.month) &&
@@ -253,14 +256,13 @@ function line(row: Record<string, unknown>) {
     .toISOString()
     .slice(0, 16)
     .replace("T", " ");
-  return (
-    row.month +
-    " · " +
-    states[row.status as keyof typeof states] +
-    " · " +
-    kst +
-    " 기준(KST)"
-  );
+  const state = states[row.status as keyof typeof states];
+  return {
+    month: row.month,
+    state,
+    kst,
+    label: row.month + " · " + state + " · " + kst + " 기준(KST)",
+  };
 }
 // The API serializes fixed precision Decimal amounts and rounded PPM.
 // Compare integer millionths to avoid losing precision in a subtraction.
@@ -323,10 +325,86 @@ function amount(metric: Metric, value: unknown, delta = false) {
   }
   return scalar(value, delta) + " " + captions[metric][1];
 }
+// Build both the copyable text and the visual from the same checked fields.
+// Never infer numbers from the question, an MCP text block or an unverified delta.
+function metricPreview(
+  plain: string,
+  summary: string,
+  title: string,
+  headers: string[],
+  rows: string[][],
+  note: string,
+  bars?: BarView,
+): GraphPreview {
+  const visible = rows.slice(0, 120);
+  return {
+    plain,
+    choices: [],
+    omitted: false,
+    noData: false,
+    verifiedMetrics: bars ? { bars } : {},
+    blocks: [
+      summary,
+      {
+        title,
+        ref: 0,
+        headers,
+        rows: visible,
+        count: rows.length,
+        partial: rows.length > visible.length,
+        total: [],
+        note,
+      },
+    ],
+  };
+}
+
+function metricBars(
+  metric: Metric,
+  series: { month: string; cells: string[] }[],
+): BarView | undefined {
+  const [label, unit] = captions[metric];
+  // Bar widths are approximate; all text and numbers in the table stay exact.
+  // Don't convert a high-precision ledger amount to a misleading chart.
+  if (
+    series.some((row) =>
+      row.cells.some((cell) => cell.replace(/\D/g, "").length > 15),
+    )
+  )
+    return;
+  const group = (name: string, cells: string[]) => ({
+    label: name,
+    texts: cells.map((v) => v + (unit === "건" ? "건" : " " + unit)),
+    values: cells.map((v) => Number(v.replaceAll(",", ""))),
+  });
+  if (metric === "ncr_by_status")
+    return {
+      label,
+      names: [...ncr],
+      series: series.map((row) => group(row.month, row.cells)),
+    };
+  if (series.length < 2) return;
+  return {
+    label,
+    names: series.map((row) => row.month),
+    series: [
+      group(
+        label,
+        series.map((row) => row.cells[0]),
+      ),
+    ],
+  };
+}
+
 export function renderRead(
   plan: SeohanPlan,
   reply: Reply,
-): { text: string; reference?: Lookup; followup?: string } {
+): {
+  text: string;
+  reference?: Lookup;
+  followup?: string;
+  preview?: GraphPreview;
+} {
   if (reply.isError)
     throw Error(
       "서한 MCP가 조회를 처리하지 못했습니다. 계정 권한과 조회 범위, 마감 월을 확인하세요.",
@@ -336,9 +414,19 @@ export function renderRead(
     check(Array.isArray(data.available));
     if (!data.available.length)
       return { text: "이 계정에서 조회할 수 있는 월별 지표가 없습니다." };
+    const catalog: string[][] = [];
     const lines = data.available.map((value) => {
       const row = object(value);
-      return describe(row) + " (" + row.unit + ") · " + line(row);
+      const label = describe(row);
+      const { month, state, kst, label: stamp } = period(row);
+      catalog.push([
+        String(row.scope_ref),
+        ...captions[row.metric as Metric],
+        month,
+        state,
+        kst,
+      ]);
+      return label + " (" + row.unit + ") · " + stamp;
     });
     const first = object(
       data.available.find((v) => object(v).status === "closed") ??
@@ -355,8 +443,18 @@ export function renderRead(
         captions[first.metric as Metric][0] +
         " 조회"
       : undefined;
+    const title = "조회 가능한 월별 지표 " + lines.length + "건";
+    const text = title + "\n" + lines.join("\n");
     return {
-      text: "조회 가능한 월별 지표 " + lines.length + "건\n" + lines.join("\n"),
+      text,
+      preview: metricPreview(
+        text,
+        title,
+        "지표별 조회 범위",
+        ["범위", "지표", "단위", "월", "상태", "기준 시각(KST)"],
+        catalog,
+        "마감된 두 달의 값만 비교할 수 있습니다.",
+      ),
       followup,
     };
   }
@@ -388,9 +486,11 @@ export function renderRead(
     Array.isArray(data.evidence) && data.evidence.length === periods.length,
   );
   const rows = data.evidence.map(object);
-  rows.forEach((row, i) => {
+  const byStatus = q.metric === "ncr_by_status";
+  const basis = detail && q.metric === "process_defect_ppm";
+  const display = rows.map((row, i) => {
     check(row.month === periods[i]);
-    const label = line(row);
+    const { month, state, kst, label } = period(row);
     const absent = row.status === "empty" || row.status === "unavailable";
     if (absent) check(row.value === null);
     else if (q.metric === "process_defect_ppm") checkPpm(row);
@@ -400,17 +500,25 @@ export function renderRead(
       : row.value === null
         ? "산출 불가"
         : amount(q.metric, row.value);
-    if (detail && q.metric === "process_defect_ppm" && !absent) {
-      const counts = object(row.counts);
-      value +=
-        " · 불량 " +
-        scalar(counts.defect_qty, false, true) +
-        "개 / 투입 " +
-        scalar(counts.input_qty, false, true) +
-        "개";
+    const cells = byStatus
+      ? ncr.map((key) =>
+          absent ? "—" : scalar(object(row.value)[key], false, true),
+        )
+      : [absent ? "—" : row.value === null ? "산출 불가" : scalar(row.value)];
+    if (basis) {
+      if (absent) cells.push("—", "—");
+      else {
+        const counts = object(row.counts);
+        const defects = scalar(counts.defect_qty, false, true);
+        const input = scalar(counts.input_qty, false, true);
+        cells.push(defects, input);
+        value += " · 불량 " + defects + "개 / 투입 " + input + "개";
+      }
     }
     out.push(label + (value ? "\n" + value : ""));
+    return { month, state, kst, cells, value };
   });
+  let change: string | undefined;
   if (detail) check(data.result_id === plan.args.result_id);
   else {
     check(
@@ -434,16 +542,16 @@ export function renderRead(
           rows.some((r) => r.status !== "closed" || r.value === null) &&
             data.delta === undefined,
         );
-        out.push("마감된 두 값이 없어 증감을 비교할 수 없습니다.");
+        change = "마감된 두 값이 없어 증감을 비교할 수 없습니다.";
+        out.push(change);
       } else {
         check(
           data.status === "ok" &&
             rows.every((r) => r.status === "closed" && r.value != null),
         );
         checkDelta(q.metric, data);
-        out.push(
-          q.compare_month + " 대비 " + amount(q.metric, data.delta, true),
-        );
+        change = amount(q.metric, data.delta, true);
+        out.push(q.compare_month + " 대비 " + change);
       }
     } else
       check(
@@ -455,9 +563,67 @@ export function renderRead(
             : rows[0].status),
       );
   }
-  out.push("출처 · EIS 승인 월별 집계");
+  const [metricName, unit] = captions[q.metric];
+  const comparable = !detail && data.status === "ok";
+  const bars = comparable ? metricBars(q.metric, display) : undefined;
+  const monthName = (iso: string) =>
+    iso.slice(0, 4) + "년 " + Number(iso.slice(5)) + "월";
+  let summary =
+    out[0] +
+    "\n" +
+    display
+      .map((row) =>
+        [
+          monthName(row.month),
+          row.value,
+          row.state === "마감" ? "" : "(" + row.state + ")",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      )
+      .join("\n");
+  if (q.compare_month && change) {
+    if (comparable) {
+      const now = q.scope_ref + " · " + monthName(q.month) + " " + metricName;
+      const before = monthName(q.compare_month);
+      summary = byStatus
+        ? now + "\n" + before + " 대비 " + change
+        : now +
+          "은 " +
+          display[0].value +
+          "입니다.\n" +
+          before +
+          "(" +
+          display[1].value +
+          ") 대비 " +
+          (millionths(data.delta) === 0n
+            ? "변동이 없습니다."
+            : change + "입니다.");
+    } else summary += "\n" + change;
+  }
+  const note = "출처 · EIS 승인 월별 집계";
+  out.push(note);
+  const text = out.join("\n");
+  const preview = metricPreview(
+    text,
+    summary,
+    byStatus ? metricName : metricName + " (" + unit + ")",
+    [
+      "월",
+      ...(byStatus ? ncr : [metricName + " (" + unit + ")"]),
+      ...(basis ? ["불량(개)", "투입(개)"] : []),
+      "상태",
+      "기준 시각(KST)",
+    ],
+    display.map((row) => [row.month, ...row.cells, row.state, row.kst]),
+    (basis
+      ? "공정불량은 불량 수량을 투입 수량으로 나눠 100만 개 기준으로 환산합니다. "
+      : "") + note,
+    bars,
+  );
   return {
-    text: out.join("\n"),
+    text,
+    preview,
     followup:
       !detail && plan.entry.readOnlyTools?.includes("seohan_detail")
         ? "서한 MCP 계산 근거"

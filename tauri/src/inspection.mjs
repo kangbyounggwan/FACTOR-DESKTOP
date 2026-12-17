@@ -33,7 +33,7 @@ function scope(title) {
     .replace(days[0][0], "")
     .replace(lines[0], "")
     .replace(
-      /(?:SPC|라인|자주\s*검사|검사|항목명?|별|판정|현황|분포|미측정|정상|NG|불합격|건수|비교|결과|그래프|차트|막대|\s|[()·:,\-])/giu,
+      /(?:SPC|라인|자주\s*검사|검사|항목명?|별|판정|현황|분포|미측정|정상|NG|불합격|건수|비교|결과|그래프|차트|막대|\s|[()·:,-])/giu,
       "",
     );
   return [lines[0].toUpperCase(), iso, qualifier].join("|");

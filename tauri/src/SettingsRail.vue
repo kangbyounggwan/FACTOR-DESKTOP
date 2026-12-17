@@ -9,6 +9,8 @@ const props = defineProps<{
   status: string;
   applying: boolean;
   compact?: boolean;
+  agents?: boolean;
+  advice?: boolean;
 }>();
 const emit = defineEmits<{ select: [section: SettingsSection]; close: [] }>();
 
@@ -18,7 +20,9 @@ const menu = ref<HTMLElement>();
 const search = ref<HTMLElement>();
 let searchFocus = false;
 // The icon rail has no search field, so it never keeps a filter.
-const items = computed(() => filterSettings(props.compact ? "" : query.value));
+const items = computed(() =>
+  filterSettings(props.compact ? "" : query.value, props.agents, props.advice),
+);
 const searching = computed(() => !props.compact && !!query.value.trim());
 
 // Leaving for another section always returns to the full list.

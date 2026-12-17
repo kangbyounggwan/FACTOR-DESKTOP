@@ -9,9 +9,12 @@ const version = JSON.parse(read('package.json')).version
 // package-verify.ps1 passes the release folder so both scripts always use the same one.
 const output = process.argv[2] || join('artifacts', 'verify-' + version)
 if (!fs.existsSync(join(output, 'build-manifest.json'))) throw Error('No release build in ' + output)
+const manifest = JSON.parse(read(join(output, 'build-manifest.json')))
+if (manifest.version !== version) throw Error('Release version mismatch')
 const notices = new Map()
 notices.set('DeepSeek Harness (adapted execution loop)', read('integrations/factor-mes/DEEPSEEK-NOTICE.txt'))
 notices.set('Service icons', read('src/service-icons/SOURCES.txt'))
+notices.set('Sign-in icons', read('src/auth-icons/SOURCES.txt'))
 function notice(folder, name, license) {
   if (notices.has(name)) return
   const files = fs
@@ -21,7 +24,7 @@ function notice(folder, name, license) {
   const texts = files.filter((s) => fs.statSync(join(folder, s)).isFile()).map((s) => read(join(folder, s)))
   notices.set(name, [license, ...texts].join('\n\n'))
 }
-for (const path of ['.', root]) {
+for (const path of manifest.reportCache ? ['.', root] : ['.']) {
   const lock = JSON.parse(read(join(path, 'package-lock.json')))
   for (const [id, info] of Object.entries(lock.packages)) {
     if (!id || info.dev || !fs.existsSync(join(path, id, 'package.json'))) continue
@@ -51,7 +54,7 @@ for (const pkg of metadata.packages) {
 }
 fs.writeFileSync(
   join(output, 'NOTICE.txt'),
-  'FACTOR Seohan Verify ' +
+  (manifest.track === 'cloud' ? 'FACTOR Desktop ' : 'FACTOR Seohan Verify ') +
     version +
     ' · Third-party software\n\n' +
     [...notices.keys()]
@@ -59,6 +62,4 @@ fs.writeFileSync(
       .map((k) => '--- ' + k + ' ---\n' + notices.get(k))
       .join('\n\n'),
 )
-const manifest = JSON.parse(read(join(output, 'build-manifest.json')))
-if (manifest.version !== version) throw Error('Release version mismatch')
-if (!manifest.fieldPC) fs.writeFileSync(join(output, 'START.html'), fieldGuide(manifest))
+if (manifest.track === 'seohan' && !manifest.fieldPC) fs.writeFileSync(join(output, 'START.html'), fieldGuide(manifest))

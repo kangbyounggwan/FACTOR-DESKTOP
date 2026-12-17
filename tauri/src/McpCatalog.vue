@@ -64,7 +64,7 @@ const status = computed(() => {
   if (!access.value.configured)
     return "회사 서버를 설정하면 계정으로 연결할 수 있는 플러그인을 확인할 수 있습니다.";
   if (!signedIn.value)
-    return "FACTOR에 로그인하면 내 계정에 허용된 플러그인이 표시됩니다.";
+    return "리포트를 연결하면 내 계정에 허용된 플러그인이 표시됩니다.";
   if (props.accounts.loading)
     return "연결 가능한 플러그인을 확인하고 있습니다.";
   if (props.accounts.error) return props.accounts.error;
@@ -178,7 +178,7 @@ watch([query, category], () => {
         class="secondary"
         @click="emit('login')"
       >
-        FACTOR 로그인
+        서한 리포트 연결 위치로 이동
       </button>
       <button
         v-else-if="!accounts.loading"

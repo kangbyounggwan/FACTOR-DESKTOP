@@ -12,7 +12,18 @@ const graphArg = process.argv.indexOf("--graph");
 const comparisons = process.argv.includes("--comparisons");
 const issues = process.argv.includes("--issues");
 const prior = process.argv.includes("--prior");
-const graph = prior
+const tasks = process.argv.includes("--tasks");
+const tomorrow = new Date();
+tomorrow.setDate(tomorrow.getDate()+1);
+const date = [tomorrow.getFullYear(),tomorrow.getMonth()+1,tomorrow.getDate()].map(n=>String(n).padStart(2,"0")).join("-");
+const graph = tasks ? [{
+  question:"이번 주 업무와 후속 조치를 정리해 줘",
+  frames:[
+    {type:"text",payload:{text:"결과를 확인했습니다."}},
+    {type:"card",payload:{type:"task_suggestion",task:{title:"품질 회의 준비",date,time:"14:00",daily:false}}},
+    {type:"done",payload:{status:"ok"}},
+  ].map(frame=>({...frame,conversation_id:"1ad8bf0d-f760-4a80-b70e-a5cb3542903e"}))
+}] : prior
   ? priorCases()
   : issues
     ? issueCases()
@@ -316,7 +327,7 @@ try {
   );
   try {
     if (graph) {
-      await runWorkspace({ page, ctx, graph, cfg, comparisons, issues, prior });
+      await runWorkspace({ page, ctx, graph, cfg, comparisons, issues, prior, tasks });
       assert.deepEqual(errors, []);
       assert.deepEqual(denied, []);
     } else {

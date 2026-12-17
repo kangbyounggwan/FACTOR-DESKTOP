@@ -24,6 +24,9 @@ supabase.svg  https://svgl.app/library/supabase.svg
 sentry.svg  https://svgl.app/library/sentry.svg
 learn.png  https://learn.microsoft.com/media/logos/logo-ms-social.png
 cloudflare.svg  https://svgl.app/library/cloudflare.svg
+claude.svg  https://svgl.app/library/claude-ai-icon.svg
+openai.svg  https://svgl.app/library/openai.svg
+monogpt.png  https://monogpt.kr/icon.png (resized to 96 px)
 
 MIT License
 

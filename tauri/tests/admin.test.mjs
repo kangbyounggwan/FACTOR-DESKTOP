@@ -48,6 +48,46 @@ test("Seohan browser login is unique, read-only and bound to canonical origins",
   }
 });
 
+test("Claude reads are named on a company's dedicated connection, as policy.rs checks", () => {
+  const company = (claudeTools) => ({
+    name: "회사",
+    server: { type: "http", url: "https://org.example/mcp" },
+    readOnlyTools: ["ask_factory"],
+    claudeTools,
+  });
+  validateEntries([company(["metric_catalog", "query_metric"])]);
+  validateEntries([company([])]);
+  for (const bad of [
+    ["ask_factory"],
+    ["query_metric", "query_metric"],
+    ["query.metric"],
+    ["9metric"],
+    ["x".repeat(49)],
+    Array.from({ length: 9 }, (_, i) => "t" + i),
+    "query_metric",
+    [1],
+  ])
+    assert.throws(() => validateEntries([company(bad)]), String(bad));
+  assert.throws(() =>
+    validateEntries([
+      {
+        name: "ERP",
+        server: { type: "http", url: "https://erp.example/mcp" },
+        readOnlyTools: ["read"],
+        claudeTools: ["read"],
+      },
+    ]),
+  );
+  // A cloud policy carries them with the company's own connection.
+  const key = generateKeyPairSync("ed25519");
+  const { payload } = JSON.parse(
+    policy([company(["query_metric"])], key.privateKey, 123456, "cloud"),
+  );
+  assert.deepEqual(JSON.parse(payload).approved[0].claudeTools, [
+    "query_metric",
+  ]);
+});
+
 test("The administrator signs the approved list together with its expiry and deployment", () => {
   const key = generateKeyPairSync("ed25519");
   const entries = [

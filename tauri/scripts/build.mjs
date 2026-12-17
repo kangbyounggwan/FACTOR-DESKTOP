@@ -6,18 +6,25 @@ import os from 'node:os'
 import { loadProfile, siteProfile, config } from './profile.mjs'
 import {
   bundle, revision, sourceFingerprint, distFingerprint, sha256, tar, releaseVersion, gitState,
-  acquireBuildLock, buildEnvironment, verifyDependencies,
+  acquireBuildLock, buildEnvironment, verifyDependencies, desktopTarget,
 } from './report.mjs'
 import { verificationKey } from './mcp-admin.mjs'
+import { publicAuth, localChatCA } from './auth-build.mjs'
+import { pruneReleaseCaches } from './release-cache.mjs'
 
-const track = process.argv[2]
 const verify = process.argv.includes('--verify')
+// Keep the historical build -- --verify entry point for pinned Report tests.
+const standard = process.argv[2] === 'factor' && !verify
+const track = process.argv[2] === 'factor' ? (standard ? 'cloud' : 'seohan') : process.argv[2]
 const field = process.argv.includes('--seohan-pc')
 const localReport = process.argv.includes('--local-report')
 if (localReport && !field) throw Error('Local reporting is only available on the Seohan field PC')
 const site = process.argv.includes('--site') || field
 if (site && (track !== 'seohan' || !verify)) throw Error('The site preset is for Seohan verification only')
 const desktop = process.argv[3] === 'desktop'
+const factorLocal = process.argv.includes('--factor-local')
+if (factorLocal && (!desktop || track !== 'cloud' || verify || field || site))
+  throw Error('FACTOR local chat requires the isolated cloud development target')
 const debug = process.argv.includes('--debug')
 const bundled = !process.argv.includes('--no-bundle')
 if (field && (!desktop || !verify || bundled || track !== 'seohan'))
@@ -31,7 +38,7 @@ const buildId = randomUUID()
 const started = Date.now()
 // dist, .cache/shell and .cache/track.json are shared: hold the workspace for the whole build.
 acquireBuildLock(resolve('.cache', 'build.lock'), { pid: process.pid, buildId })
-const output = `artifacts/${field ? 'seohan-pc' : site ? 'seohan' : verify ? 'verify' : track === 'seohan' ? 'enterprise' : track}-${version}`
+const output = `artifacts/${factorLocal ? 'factor-local' : standard ? 'factor' : field ? 'seohan-pc' : site ? 'seohan' : verify ? 'verify' : track === 'seohan' ? 'enterprise' : track}-${version}`
 if (desktop) {
   mkdirSync(output, { recursive: true })
   rmSync(resolve(output, 'build-manifest.json'), { force: true })
@@ -68,8 +75,34 @@ if (field) {
     ...(localReport ? {api:'http://127.0.0.1:8765/rapi',chat:'http://127.0.0.1:8765/chat-api'} : {}),
   })
 }
+if (track === 'cloud') {
+  const supplied = process.env.FACTOR_COMPANY_POLICY_PUBLIC_KEY
+  if (supplied !== undefined && !/^[a-f0-9]{64}$/.test(supplied)) throw Error('Invalid corporate policy public key')
+  if (supplied) profile.policyKey = supplied
+  if (standard || factorLocal) {
+    Object.assign(profile, {
+      identifier: 'kr.io.factor.workspace.desktop',
+      name: 'FACTOR Desktop', product: 'FACTOR Desktop',
+      managedCompanies: true, api: null, chat: null, storage: null, anomaly: null,
+      approved: [],
+      // AI 공급자 계정: Codex opens only in the factor-local build until OpenAI confirms in writing.
+      agentLink: { claude: true, codex: factorLocal },
+    })
+  }
+  if (factorLocal) {
+    const signing = resolve(process.env.LOCALAPPDATA, 'FactorDev', 'signing')
+    Object.assign(profile, {
+      identifier: 'kr.io.factor.workspace.desktop.local',
+      verification: true,
+      policyKey: supplied || verificationKey(signing),
+    })
+  }
+}
 const conf = config(profile)
 const { env, removed } = buildEnvironment()
+const auth = desktop ? publicAuth(env) : {}
+if (factorLocal) auth.FACTOR_PUBLIC_CHAT_CA = localChatCA(env.FACTOR_CHAT_LOCAL_CA)
+for(const key of Object.keys(env)) if(/^(?:FACTOR_(?:PUBLIC_)?(?:AUTH|CHAT)_|(?:LOCAL_)?ANTHROPIC_|CLAUDE_|SUPABASE_|LANGSMITH_)/i.test(key)) delete env[key]
 // The installed shell tooling must equal the lockfile and the npm archives before any of it runs.
 const shellDependencies = desktop ? verifyDependencies(resolve('.')) : null
 const run = (file, args, environment = env) =>
@@ -84,13 +117,14 @@ await build({
     __REPORT_QUESTIONS__: localReport ? readFileSync('integrations/seohan-pc/report-questions.json','utf8') : '[]',
   },
   envFile: false,
-  build: { emptyOutDir: true, outDir: '.cache/shell', rollupOptions: { input: 'desktop.html' } },
+  build: { emptyOutDir: true, outDir: '.cache/shell', rollupOptions: { input: ['desktop.html', 'advice.html'] } },
 })
 let reportCache = null
 if (track === 'seohan') reportCache = bundle(profile)
 else {
   rmSync('dist', { recursive: true, force: true })
   mkdirSync('dist', { recursive: true })
+  if (profile.policyKey) reportCache = bundle(profile, { chartsOnly:true })
 }
 cpSync('.cache/shell', 'dist', { recursive: true })
 // Apply the same mark to Windows, the shell, and the report conversation avatar.
@@ -108,8 +142,7 @@ if (desktop) {
   args.push('--', '--locked')
   // One target directory per workspace and track, protected by the build lock. The outputs are
   // deleted first and must be newer than this invocation, so both copies come from this build.
-  const workspace = createHash('sha256').update(resolve('.').toLowerCase()).digest('hex').slice(0, 12)
-  const base = resolve(process.env.CARGO_TARGET_DIR || 'src-tauri/target', `${verify ? 'verify' : track}-${version}`, workspace)
+  const base = desktopTarget({ track, verify, factorLocal, field })
   const kind = debug ? 'debug' : 'release'
   const binary = resolve(base, kind, 'factor-workspace.exe')
   const filename = profile.product + `_${version}_x64-setup.exe`
@@ -121,7 +154,7 @@ if (desktop) {
   if (existsSync(records))
     for (const name of readdirSync(records))
       if (name.startsWith('factor-workspace-')) rmSync(resolve(records, name), { recursive: true, force: true })
-  run('node_modules/@tauri-apps/cli/tauri.js', args, { ...env, CARGO_TARGET_DIR: base })
+  run('node_modules/@tauri-apps/cli/tauri.js', args, { ...env, ...auth, CARGO_TARGET_DIR: base })
   if (distFingerprint() !== dist) throw Error('dist changed during the build; no manifest emitted')
   for (const file of bundled ? [binary, setup] : [binary])
     if (statSync(file).mtimeMs < started) throw Error('Stale build output: ' + file)
@@ -146,9 +179,11 @@ if (desktop) {
   }
   const tauriConf = JSON.parse(readFileSync('src-tauri/tauri.conf.json', 'utf8'))
   writeFileSync(resolve(output, 'build-manifest.json'), JSON.stringify({
-    schema: 2, buildId, built: new Date(started).toISOString(), version, track, verification: verify, site, kind,
+    schema: 2, buildId, factorLocal, built: new Date(started).toISOString(), version, track, verification: verify, site, kind,
     ...(field ? { fieldPC: true, localReport, fieldDataSha256: profile.fieldDataSha256 } : {}),
     git: gitState(), sourceFingerprint: sourceHash, reportRevision: revision, reportCache, shellDependencies,
+    ...(factorLocal ? { localChatRootSha256: createHash('sha256').update(Buffer.from(auth.FACTOR_PUBLIC_CHAT_CA, 'base64')).digest('hex') } : {}),
+    authConfigSha256: createHash('sha256').update(JSON.stringify(auth)).digest('hex'),
     dist, profile: sha256('dist/profile.json'), policyKey: profile.policyKey ?? null, cargoLocked: true,
     webviewInstallMode: tauriConf.bundle?.windows?.webviewInstallMode?.type ?? 'downloadBootstrapper',
     outputs,
@@ -158,4 +193,8 @@ if (desktop) {
       npm: process.env.npm_config_user_agent?.match(/npm\/([\d.]+)/)?.[1] || npmVersion() },
     environment: { os: os.version(), release: os.release(), arch: process.arch, removed },
   }, null, 2))
+  if (!debug) {
+    const cleaned = pruneReleaseCaches({ track, verify, factorLocal, field, version, kind })
+    console.log('Release cache cleanup:', cleaned.paths.length, 'old directories,', (cleaned.bytes / 2**20).toFixed(1), 'MiB')
+  }
 }

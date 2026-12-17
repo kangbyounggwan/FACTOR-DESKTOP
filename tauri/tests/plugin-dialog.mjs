@@ -80,6 +80,13 @@ await page.addInitScript(
       unregisterCallback() {},
       async invoke(cmd, opt) {
         switch (cmd) {
+          case "factor_boot":
+            return {
+            options: { providers: [], emailEnabled: true, signupEnabled: true },
+            account: {email:"tester@example.invalid",provider:"email",generation:1},
+          };
+          case "factor_pulse":
+            return;
           case "workspace":
             return {
               name: "서한",
@@ -270,7 +277,7 @@ try {
   await click("다시 시도");
   await expect(byId("account-result")).toContainText("업무 대화");
   await expect(field).toHaveValue("DesignExample");
-  await button("연결 해제", page).click();
+  await button("연결 해제", byId("account-link")).click();
   await shot("unlink", "account-unlink");
   await click("연결 해제 확인");
   await shot("disconnected", "account-disconnected");

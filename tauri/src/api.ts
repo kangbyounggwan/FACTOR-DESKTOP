@@ -8,7 +8,10 @@ export type Entry = {
   name: string;
   server: Server;
   readOnlyTools?: string[];
+  // Reads of this company connection that the user's own Claude may call.
+  claudeTools?: string[];
   seohanOAuth?: SeohanOAuth;
+  reportLogin?: { clientId: string; port: number };
 };
 export type Profile = {
   track: "seohan" | "cloud";
@@ -19,11 +22,13 @@ export type Profile = {
   chat: string | null;
   storage: string | null;
   verification: boolean;
+  managedCompanies?: boolean;
   site?: boolean;
   approved: Entry[];
   policyKey: string | null;
   policyStatus?: string;
   policyExpiresAt?: number | null;
+  agentLink?: { claude: boolean; codex: boolean };
 };
 export type Endpoints = { api: string; chat: string; storage: string | null };
 export type DiagnosticKey = "methods" | "login" | "report" | "ticket" | "chat";
@@ -74,7 +79,8 @@ export const local: Entry = {
   name: "생산 계산기",
   server: { type: "builtin" },
 };
-export const load = () => invoke<Profile>("workspace");
+export const load = (discoverFor?: number) =>
+  invoke<Profile>("workspace", discoverFor == null ? {} : { discoverFor });
 export type Viewport = {
   left: number;
   top: number;

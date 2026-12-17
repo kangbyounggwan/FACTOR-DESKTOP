@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   computed,
+  defineAsyncComponent,
   nextTick,
   onMounted,
   onUnmounted,
@@ -19,26 +20,49 @@ import {
   ListChecks,
   Search,
   SquarePen,
-  Calculator as CalcIcon,
   ListPlus,
   Building2,
+  Bookmark,
+  Blocks,
   ChevronRight,
+  Cloud,
   Files,
   FilePenLine,
   FilePlus2,
   LogOut,
   MessageSquare,
   PanelLeft,
-  Plug,
   Plus,
   Settings2,
   ShieldCheck,
   Square,
   Workflow,
   X,
+  Zap,
 } from "@lucide/vue";
+import { invoke } from "@tauri-apps/api/core";
 import { load, type Profile } from "./api";
 import { useHarness } from "./harness";
+import { providerName, type FactorAccount } from "./factor-auth";
+import ChatSource from "./ChatSource.vue";
+import ClarificationChoices from "./ClarificationChoices.vue";
+import SettingsContext from "./SettingsContext.vue";
+import RuleSuggestion from "./RuleSuggestion.vue";
+import { useWorkContext } from "./use-work-context";
+import {
+  authoredSkills,
+  canRemember,
+  recall,
+  recentPrompts,
+  type RecallForTurn,
+} from "./work-context";
+import { pendingQuestion } from "./clarification";
+import McpConnections from "./McpConnections.vue";
+import { createFactorChat, type ChatTarget } from "./factor-chat";
+import { useCompanyChat } from "./company-chat";
+import { useGatewayRegistration } from "./gateway-registration";
+import FactorAccountRow from "./FactorAccount.vue";
+import { displayName } from "./factor-profile";
 import { seohanEntry } from "./seohan";
 import { useDiagnostics } from "./diagnostics";
 import type { Phase, Turn } from "./harness-contract";
@@ -49,7 +73,37 @@ import SettingsAccount from "./SettingsAccount.vue";
 import SettingsAppearance from "./SettingsAppearance.vue";
 import { usePreferences } from "./preferences";
 import SessionUsage from "./SessionUsage.vue";
-import { settingsItems, type SettingsSection } from "./settings";
+import { settingsTitle, type SettingsSection } from "./settings";
+import AgentPanel from "./AgentPanel.vue";
+import SettingsAgents from "./SettingsAgents.vue";
+import SettingsAdvice from "./SettingsAdvice.vue";
+import { beginAdvice, clearAdvice } from "./advice";
+import {
+  agentCopy,
+  agentTools,
+  claudeEffort,
+  claudeEfforts,
+  claudeModel,
+  claudeModels,
+  claudeReads,
+  pickEffort,
+  pickModel,
+  pickReads,
+  pickedTool,
+  pickerId,
+  type AgentTool,
+} from "./agent-link";
+import { apiIcon, providerIcons } from "./provider-icons";
+import {
+  apiCopy,
+  apiList,
+  apiPick,
+  createAccountChat,
+  loadApis,
+  pickApi,
+  pickedApi,
+  type ApiPick,
+} from "./api-providers";
 import { emptyUsage, recordUse, type CountUse } from "./session-usage";
 import { fieldPC, localReportPC } from "./planner";
 import CopyText from "./CopyText.vue";
@@ -74,11 +128,37 @@ import {
   type DraftReport,
 } from "./report-drafts";
 import { useReportPane } from "./report-pane";
-import Calculator from "./Calculator.vue";
 import TodayTasks from "./TodayTasks.vue";
+import TaskSyncPanel from "./TaskSyncPanel.vue";
+import { useTaskSync } from "./task-sync";
 import TodayReminder from "./TodayReminder.vue";
 import { useToday } from "./today";
-import { todayNative } from "./today-native";
+import { useSkills } from "./skills/store";
+import { useCapture } from "./skills/capture";
+import SkillBar from "./skills/SkillBar.vue";
+import BrowserPane from "./skills/BrowserPane.vue";
+import {
+  live,
+  liveState,
+  sessionState,
+  sessionStates,
+  shortWhen,
+  stamp,
+  useSessions,
+  type Head,
+} from "./skills/automation";
+import type { Automation } from "./skills/model";
+import SkillResponse from "./skills/SkillResponse.vue";
+const SkillStudio = defineAsyncComponent(
+  () => import("./skills/SkillStudio.vue"),
+);
+const RunSession = defineAsyncComponent(
+  () => import("./skills/RunSession.vue"),
+);
+import { chatTasks } from "./chat-tasks";
+import TaskAction from "./TaskAction.vue";
+import { closeCalls, startLocal } from "./tool-activity.mjs";
+import { todayNative, syncToday } from "./today-native";
 import McpPanel from "./McpPanel.vue";
 import mark from "../favicon.png";
 declare const __FIELD_QUESTIONS__: string[];
@@ -95,7 +175,15 @@ const questionNames = [
 ];
 const previousQuestions =
   typeof __FIELD_QUESTIONS__ === "undefined" ? [] : __FIELD_QUESTIONS__;
+const props = defineProps<{
+  account: FactorAccount;
+  loggingOut: boolean;
+  logoutError: string;
+}>();
+const emit = defineEmits<{ logout: [] }>();
 const profile = ref<Profile>();
+const gateway = useGatewayRegistration(profile);
+const company = useCompanyChat(profile, props.account.generation);
 const {
   model: preferences,
   style: chatStyle,
@@ -105,9 +193,29 @@ const {
   reset: resetPreferences,
 } = usePreferences(() => profile.value?.identifier);
 const cloud = computed(() => profile.value?.track === "cloud");
-const onSite = computed(() => fieldPC(profile.value));
+// MCP 및 플러그인 on the cloud track lists the built-in tools and the
+// approval policy; the other tracks keep the plugin panel below.
+const mcpCommon = computed(
+  () =>
+    cloud.value &&
+    !!(profile.value?.policyKey || profile.value?.managedCompanies),
+);
+// Resume only the signed-in user's own opt-in and discard late replies.
+watch(
+  [cloud, () => props.account.generation],
+  ([on, generation], _, onCleanup) => {
+    if (!on) return;
+    void beginAdvice(generation, "startup");
+    onCleanup(() => clearAdvice(generation));
+  },
+  { immediate: true },
+);
+const onSite = computed(
+  () => target.value === "report" && fieldPC(profile.value),
+);
 const hasReportExamples = computed(
   () =>
+    onSite.value &&
     localReportPC(profile.value) &&
     reportQuestions.length === questionNames.length,
 );
@@ -120,7 +228,15 @@ function refreshReadAccess() {
   const entry = seohanEntry(profile.value);
   seohanTools.value = entry?.readOnlyTools ?? [];
   const end = profile.value?.policyExpiresAt;
-  if (entry && end)
+  if (
+    end &&
+    profile.value?.policyStatus === "valid" &&
+    end * 1000 <= Date.now()
+  ) {
+    profile.value = { ...profile.value, approved: [], policyStatus: "expired" };
+    return;
+  }
+  if (end && profile.value?.policyStatus === "valid")
     policyTimer = setTimeout(
       refreshReadAccess,
       Math.max(1, Math.min(2147483647, end * 1000 - Date.now())),
@@ -136,21 +252,303 @@ const usage = reactive(emptyUsage());
 const hasUsage = computed(() => Object.values(usage.counts).some((n) => n > 0));
 const countUse: CountUse = (kind, timing) => recordUse(usage, kind, timing);
 const resetUsage = () => Object.assign(usage, emptyUsage());
-const harness = useHarness(profile, () => openReport("chat", true), countUse);
-watch(() => [harness.authenticated, harness.generation] as const, resetUsage, {
-  flush: "sync",
+const today = useToday(todayNative, props.account.generation, (action) => {
+  const names = {
+    add: "오늘 할 일 등록",
+    edit: "할 일 수정",
+    done: "할 일 완료",
+    restore: "할 일 완료 취소",
+    remove: "할 일 삭제",
+  };
+  capture.add(names[action]);
 });
+const skills = useSkills(
+  props.account.generation,
+  today.now,
+  todayNative.attention,
+);
+// Each automation run is a session among the recent conversations. The
+// journal says once that it could not be read or written; the line stays.
+const journalFault = ref(false);
+const sessions = useSessions(async (request) => {
+  try {
+    const reply = await invoke<{ error?: unknown } | null>("run_sessions", {
+      generation: props.account.generation,
+      request,
+    });
+    if (reply?.error === "RUNS_STORAGE") journalFault.value = true;
+    return reply;
+  } catch (e) {
+    if (e === "RUNS_STORAGE") journalFault.value = true;
+    throw e;
+  }
+});
+onMounted(() => {
+  void sessions.list();
+  // A reloaded page never leaves the FACTOR browser docked over nothing.
+  skills.runs.dock(null);
+});
+onUnmounted(() => sessions.dispose());
+const capture = useCapture(({ skill, url, note }) => {
+  skills.edit(skill, "", skill.steps, url, note);
+  void go("skills");
+});
+const taskSync = useTaskSync(
+  today,
+  "desktop",
+  () => props.account.generation,
+  syncToday,
+);
+let leaving = false;
+async function canLeaveWithTasks() {
+  if (!taskSync.model.pending) return true;
+  if (leaving) return false;
+  leaving = true;
+  try {
+    return (
+      (await taskSync.flushPending()) ||
+      window.confirm(
+        "동기화하지 못한 할 일이 있습니다. 이대로 나가면 변경 사항이 사라집니다. 계속할까요?",
+      )
+    );
+  } finally {
+    leaving = false;
+  }
+}
+async function logoutWithTasks() {
+  if (await canLeaveWithTasks()) emit("logout");
+}
+const tasks = chatTasks(
+  today,
+  (id) => showScheduled(id),
+  () => showTool("tasks"),
+);
+const work = useWorkContext(props.account.generation);
+const recallForTurn: RecallForTurn = (question, history, resuming) => {
+  if (!work.ready() || !work.data || !work.profile) return;
+  return recall({
+    question,
+    history,
+    resuming,
+    data: work.data,
+    profile: work.profile,
+    others: harness.threads.filter(
+      (thread) => thread.id !== harness.current.id,
+    ),
+    skills: skills.db.skills,
+    graph: skills.graph,
+  });
+};
+const harness = useHarness(profile, () => openSettings("plugins"), countUse, {
+  tasks,
+  skills: skills.ask,
+  recorded: capture.add,
+  registrationOnly: true,
+  registered: gateway.check,
+  company,
+  factor: createFactorChat(props.account.generation, recallForTurn, work),
+  // The user's own AI account: Claude Code, or a model of an API they added.
+  // Claude Code reads company data when it is on and the connected company
+  // opens reads to Claude.
+  claude: createAccountChat(
+    props.account.generation,
+    () => claudeReads.value && !!company.claude.value,
+  ),
+});
+// The company whose data Claude's answers may read, and the composer
+// switch's words for it.
+const claudeCompany = computed(() =>
+  company.claude.value
+    ? {
+        company: company.claude.value.name,
+        label: agentCopy.chat.reads,
+        allowed: company.claude.value.allowed,
+        detail: agentCopy.chat.readsDetail(
+          company.claude.value.name,
+          company.claude.value.allowed,
+        ),
+      }
+    : null,
+);
+const changingReads = ref(false);
+async function changeReads(on: boolean) {
+  if (changingReads.value || harness.busy) return;
+  pickReads(on);
+  if (on) return;
+  changingReads.value = true;
+  try {
+    await company.readClaude(true);
+  } finally {
+    changingReads.value = false;
+  }
+}
+watch(
+  () => harness.busy,
+  (busy, before) => {
+    if (
+      before &&
+      !busy &&
+      harness.active?.source === "account" &&
+      company.claude.value
+    )
+      void company.readClaude();
+  },
+);
+const target = computed<ChatTarget>(() => harness.current.target ?? "factor");
+const targets = computed(() => {
+  const list: { id: ChatTarget; label: string; detail: string }[] = [
+    { id: "factor", label: "FACTOR", detail: "일반 대화 · 글쓰기와 요약" },
+  ];
+  const connected = company.connected.value;
+  if (connected)
+    list.push({
+      id: "company",
+      label: connected.name,
+      detail: "기업 MCP · 연결 중 읽기 전용 조회",
+    });
+  if (gateway.connected.value)
+    list.push({
+      id: "gateway",
+      label: "서한 지표",
+      detail: "지표 MCP · 허용된 월별 집계",
+    });
+  if (!cloud.value && harness.authenticated && profile.value?.api)
+    list.push({
+      id: "report",
+      label: "서한 리포트",
+      detail: "기존 리포트 대화와 보고서",
+    });
+  return list;
+});
+// Claude picked in the composer answers in this chat box from the user's
+// own Claude Code ("claude"). Codex, or the Claude Code window, is a program
+// that opens in its own window: the draft is not sent to it.
+const agentPick = ref<AgentTool | null>(null);
+const enabledAgents = computed(() => agentTools(profile.value));
+const agentChoices = computed(() =>
+  enabledAgents.value.map((tool) =>
+    tool === "claude"
+      ? {
+          id: "claude",
+          label: agentCopy.picker.claude,
+          detail: agentCopy.pickerDetail.claude,
+          link: { id: pickerId(tool), ...agentCopy.terminal },
+          icon: providerIcons.claude,
+        }
+      : {
+          id: pickerId(tool),
+          label: agentCopy.picker[tool],
+          detail: agentCopy.pickerDetail[tool],
+          icon: providerIcons[tool],
+        },
+  ),
+);
+// A Claude model picked in the composer's menu: Claude answers, with it.
+function chooseModel(id: string) {
+  pickApi(null);
+  pickModel(id);
+  chooseSource("claude");
+}
+// A model of an API added in AI 공급자 계정: that API answers instead.
+const apiGroups = computed(() =>
+  enabledAgents.value.length
+    ? apiList.value.map((p) => ({
+        id: p.id,
+        label: apiCopy.group(p.name),
+        detail: apiCopy.groupDetail,
+        models: p.models,
+        icon: apiIcon(p.base),
+      }))
+    : [],
+);
+// The mark of who answered an "account" turn: Claude, or the API whose
+// name heads the turn's label, when FACTOR knows its mark.
+function answeredBy(turn: Turn) {
+  if (!turn.via) return providerIcons.claude;
+  const api = apiList.value.find((p) => turn.via?.startsWith(p.name + " · "));
+  return api ? apiIcon(api.base) : "";
+}
+function chooseApi(pick: ApiPick) {
+  pickApi(pick);
+  chooseSource("claude");
+}
+// The API model that answers now: a pick whose provider and model are
+// still listed.
+const activeApi = computed(() => {
+  const picked = apiPick.value && pickedApi();
+  return picked ? { provider: picked.provider.id, model: picked.model } : null;
+});
+watch(
+  [enabledAgents, () => props.account.generation],
+  ([tools, generation]) => {
+    if (tools.length) void loadApis(generation);
+  },
+  { immediate: true },
+);
+function chooseSource(id: string) {
+  if (held() || harness.busy) return;
+  const tool = pickedTool(id);
+  if (tool) {
+    if (enabledAgents.value.includes(tool)) agentPick.value = tool;
+    return;
+  }
+  const leaving = agentPick.value !== null;
+  agentPick.value = null;
+  if (leaving && id === target.value) {
+    void nextTick(() => composer.value?.focus());
+    return;
+  }
+  chooseTarget(id);
+}
+function chooseTarget(id: string) {
+  if (held() || harness.busy) return;
+  const next =
+    targets.value.find((item) => item.id === id) ??
+    (id === "claude" && enabledAgents.value.includes("claude")
+      ? { id: "claude" as const }
+      : undefined);
+  if (!next) return;
+  harness.changeTarget(next.id);
+  showExamples.value = false;
+  reportExamples.value = false;
+  setNotice("");
+  void nextTick(() => composer.value?.focus());
+}
+const promptHint = computed(
+  () =>
+    ({
+      factor: "FACTOR에 질문하거나 ‘내일 9시 회의 일정 추가’처럼 입력하세요",
+      company: "연결한 기업의 데이터를 질문하세요",
+      gateway: "조회할 지표와 월을 입력하세요",
+      report: "서한 리포트에 질문하세요",
+      claude: pickedApi()
+        ? apiCopy.prompt(pickedApi()!.provider.name)
+        : agentCopy.chat.prompt,
+    })[target.value],
+);
+const sourceHint = computed(
+  () =>
+    ({
+      factor: today.shared.value
+        ? "일반 대화는 FACTOR에서 처리하고, 할 일은 리포트 웹과 동기화합니다."
+        : "일반 대화는 FACTOR에서, 일정 등록과 계산은 이 PC에서 처리합니다.",
+      company:
+        "질문은 연결한 기업 MCP로 바로 보냅니다. 일반 대화와 할 일은 공유하지 않습니다.",
+      gateway: "승인한 지표와 조회 조건만 서한 지표 MCP로 보냅니다.",
+      report: "이 대화의 리포트 질문은 서한 리포트 서버에서 처리합니다.",
+      claude: pickedApi()
+        ? apiCopy.composerHint(pickedApi()!.provider.name)
+        : claudeReads.value && claudeCompany.value
+          ? agentCopy.chat.readsHint(
+              claudeCompany.value.company,
+              claudeCompany.value.allowed,
+            )
+          : agentCopy.chat.hint,
+    })[target.value],
+);
 const diagnostic = useDiagnostics(profile);
-const today = useToday(todayNative);
 const { alerts: reminders } = today;
 const todayPanel = ref<InstanceType<typeof TodayTasks>>();
-const calculatorPrompt = ref<HTMLDialogElement>();
-function openCalculator() {
-  calculatorPrompt.value?.showModal();
-  calculatorPrompt.value
-    ?.querySelector<HTMLInputElement>("input:not(:disabled)")
-    ?.focus();
-}
 const applying = ref(false);
 const endPrompt = ref<HTMLDialogElement>();
 const ending = ref(false);
@@ -186,31 +584,44 @@ const viewport = ref(window.innerWidth);
 const tool = ref<"tasks" | "report">("tasks");
 const pluginLogin = ref(false);
 const showExamples = ref(false);
-const view = ref<"chat" | "settings" | "mcp" | "report" | "history">("chat");
+const view = ref<
+  "chat" | "settings" | "mcp" | "report" | "history" | "skills" | "run"
+>("chat");
+// The run session on show; the run whose browser pane was closed there; a
+// run started here by hand, whose session opens as soon as it is known.
+const shown = reactive({ session: "", closed: "", follow: "" });
+// The FACTOR browser docked on the right: beside the session of the browser
+// run going on, or for 미리 로그인 beside the automation dialog.
+const pane = computed<"" | "run" | "open">(() => {
+  const runs = skills.runs.state,
+    now = runs.live;
+  if (view.value === "skills")
+    return runs.preview && runs.preview.opened !== false ? "open" : "";
+  if (view.value !== "run" || shown.closed === shown.session) return "";
+  // Once the run is over its browser stays as long as it is docked.
+  const mine = live(now)
+    ? now.run?.kind === "browser" && now.session === shown.session
+    : runs.browser === shown.session && now.docked;
+  return mine && !!shown.session ? "run" : "";
+});
 const inSettings = computed(
   () => view.value === "settings" || view.value === "mcp",
 );
 const section = ref<SettingsSection>("general");
-const sectionTitle = computed(
-  () => settingsItems.find((item) => item.id === section.value)?.title,
-);
+const sectionTitle = computed(() => settingsTitle(section.value));
 const settingsOpen = ref(true);
-const settingsStatus = computed(() =>
-  cloud.value
-    ? "클라우드 검증판"
-    : harness.authenticated
-      ? "리포트 로그인됨"
-      : profile.value?.api
-        ? "로그인 필요"
-        : "서버 설정 필요",
+const settingsStatus = computed(
+  () => providerName(props.account.provider) + " 로그인",
 );
 const hideLeft = ref(false);
 const preferRight = ref<boolean>();
 const extraRight = ref(false);
-const showRight = computed(() =>
-  view.value === "chat"
-    ? (preferRight.value ?? viewport.value >= 1060)
-    : !inSettings.value && extraRight.value,
+const showRight = computed(
+  () =>
+    !pane.value &&
+    (view.value === "chat"
+      ? (preferRight.value ?? viewport.value >= 1060)
+      : !inSettings.value && extraRight.value),
 );
 const showPaper = computed(
   () => view.value === "chat" && tool.value === "report" && !!report.value,
@@ -223,7 +634,9 @@ const constrained = computed(
 const collapsed = computed(() =>
   inSettings.value
     ? !settingsOpen.value
-    : hideLeft.value || (showRight.value && constrained.value),
+    : hideLeft.value ||
+      (showRight.value && constrained.value) ||
+      (!!pane.value && viewport.value < 1100),
 );
 const navLabel = computed(() =>
   inSettings.value
@@ -262,6 +675,7 @@ function toggleLeft() {
   const open = collapsed.value;
   hideLeft.value = !open;
   if (open && showRight.value && constrained.value) setRight(false);
+  if (open && pane.value && viewport.value < 1100) closePane();
 }
 function setRight(open: boolean) {
   if (view.value === "chat") preferRight.value = open;
@@ -294,6 +708,75 @@ async function addTodo(q: string) {
   showTool("tasks");
   await nextTick();
   todayPanel.value?.fromQuestion(q);
+}
+const addingTask = ref("");
+function showScheduled(id: string, focus = false) {
+  showTool("tasks");
+  if (focus) void nextTick(() => todayPanel.value?.focusTask(id));
+}
+function taskView(turn: Turn) {
+  const action = turn.taskAction!;
+  if (!action.id) return action;
+  const item = today.items.value.find((item) => item.id === action.id);
+  if (!item) return { ...action, status: "removed" as const };
+  return {
+    ...action,
+    task: {
+      title: item.title,
+      date: item.firstOn,
+      time: item.time,
+      daily: item.daily,
+      record:
+        action.task.record && item.completedOn && !item.daily
+          ? (true as const)
+          : undefined,
+    },
+  };
+}
+async function registerTask(turn: Turn) {
+  const action = turn.taskAction;
+  if (
+    !action ||
+    action.status !== "proposed" ||
+    addingTask.value ||
+    harness.busy
+  )
+    return;
+  const epoch = sessionEpoch.value;
+  const alive = () =>
+    sessionEpoch.value === epoch &&
+    harness.current.turns.includes(turn) &&
+    turn.taskAction === action &&
+    addingTask.value === turn.id &&
+    !harness.busy;
+  addingTask.value = turn.id;
+  action.error = "";
+  try {
+    const result = await tasks.confirm(action.task, alive);
+    if (!alive()) return;
+    if (result.ran) {
+      turn.activity = closeCalls(
+        startLocal(turn.activity, "builtin", "add_today_task"),
+        result.action?.error ? "failed" : "done",
+      );
+      if (!result.action?.error) countUse("schedule");
+    }
+    if (result.action) {
+      turn.taskAction = result.action;
+      if (turn.scheduling) turn.answer = result.message;
+    } else action.error = result.message;
+  } catch {
+    if (alive())
+      action.error =
+        "할 일을 추가하지 못했습니다. 오른쪽 목록을 확인해 주세요.";
+  } finally {
+    if (addingTask.value === turn.id) addingTask.value = "";
+  }
+}
+function dismissTask(turn: Turn) {
+  if (turn.taskAction?.status !== "proposed" || addingTask.value) return;
+  delete turn.taskAction;
+  if (turn.scheduling) turn.answer = "할 일에 추가하지 않았습니다.";
 }
 async function openReminder(id: string) {
   if (inSettings.value) {
@@ -338,10 +821,34 @@ function removeDraft(id: string) {
 function returnToChat() {
   void go("chat").then(() => composer.value?.focus());
 }
+async function openCompanyChat(question?: string) {
+  const server = company.connected.value?.url;
+  if (!server || held() || harness.busy) return;
+  if (view.value !== "chat") await go("chat");
+  if (view.value !== "chat" || server !== company.connected.value?.url) return;
+  chooseTarget("company");
+  if (question && target.value === "company") await editQuestion(question);
+}
+// AI 공급자 계정's '대화 시작': back to the chat, Claude picked.
+async function chatWithClaude() {
+  await go("chat");
+  if (view.value !== "chat") return;
+  chooseSource("claude");
+  await nextTick();
+  composer.value?.focus();
+}
+// The 서한 지표 MCP row: its connection, or the chat that reads it.
+function gatewayAction(action: "register" | "disconnect" | "cancel" | "chat") {
+  if (action === "cancel") return gateway.cancel();
+  if (action === "chat") return void openSeohanChat();
+  if (!held() && !harness.busy) void gateway.change(action);
+}
 async function openSeohanChat() {
   if (held()) return;
   await go("chat");
   if (view.value !== "chat" || harness.busy) return;
+  if (!gateway.connected.value) return;
+  chooseTarget("gateway");
   if (seohanTools.value.includes("seohan_catalog"))
     await send("서한 MCP 지표 목록");
   else await editQuestion("서한 MCP ");
@@ -371,16 +878,30 @@ const title = computed(() =>
       ? harness.current.title
       : "업무 대화"
     : view.value === "report"
-      ? modules.value.find((item) => item.route === reportRoute.value)?.name ||
-        "리포트 대화"
+      ? reportRoute.value === "register"
+        ? "서한 리포트 연결"
+        : modules.value.find((item) => item.route === reportRoute.value)
+            ?.name || "리포트 대화"
       : view.value === "history"
         ? profile.value?.api
           ? "이 창의 초안"
           : "보고서 이력"
-        : "환경설정",
+        : view.value === "skills"
+          ? "업무 스킬"
+          : view.value === "run"
+            ? sessionName.value || "자동화 실행"
+            : "환경설정",
 );
 const inspected = ref<string>();
 const latest = computed(() => harness.current.turns.at(-1));
+const clarifying = computed(() =>
+  target.value === "factor"
+    ? pendingQuestion(harness.current.turns, work.scope)
+    : undefined,
+);
+const replying = computed(
+  () => clarifying.value?.clarification?.status === "waiting",
+);
 const selected = computed(() =>
   harness.busy
     ? harness.active
@@ -405,6 +926,13 @@ const phases: Record<Phase, string> = {
   uncertain: "실행 여부 미확정",
 };
 const phaseLabel = (turn: Turn) =>
+  (turn.clarification
+    ? turn.clarification.status === "answered"
+      ? "답변 확인"
+      : turn.id === clarifying.value?.id && replying.value
+        ? "확인 질문"
+        : ""
+    : undefined) ??
   reviewLabel(turn.workdayNote) ??
   (waitingForAnswer(turn) ? "응답 대기" : phases[turn.phase]);
 const visiblePrefix = new WeakMap<Turn, string>();
@@ -431,9 +959,11 @@ function onReplyOpening(id: string, at: number) {
     turn.timing.opening ??= at;
 }
 const sources: Record<Turn["source"], string> = {
-  local: "이 PC · 로컬 계산",
+  factor: "FACTOR 일반 대화",
+  local: "이 PC",
   server: "사내 서버",
   claude: "Claude · 개별 질문",
+  account: agentCopy.chat.source,
   mcp: "MCP 도구",
   none: "실행 안 함",
 };
@@ -474,6 +1004,56 @@ const visibleThreads = computed(() => {
         ].some((s) => s.toLocaleLowerCase().includes(q)),
       );
 });
+// When each conversation was last used, so that run sessions take their
+// place among them. A conversation in use moves to the front of the list.
+const touched = reactive(new Map<string, number>());
+watch(
+  () => {
+    const first = harness.threads[0];
+    return first ? first.id + " " + first.turns.length : "";
+  },
+  () => {
+    if (harness.threads[0]) touched.set(harness.threads[0].id, Date.now());
+  },
+  { immediate: true },
+);
+type Recent =
+  | { type: "chat"; thread: (typeof harness.threads)[number]; at: number }
+  | { type: "run"; head: Head; at: number };
+// Conversations keep their own order; each run goes in by its start.
+const recents = computed(() => {
+  const q = search.value.trim().toLocaleLowerCase();
+  const runs: Recent[] = sessions.state.list
+    .filter((head) => !q || head.name.toLocaleLowerCase().includes(q))
+    .map((head) => ({ type: "run", head, at: head.started }));
+  const list: Recent[] = [];
+  let r = 0;
+  for (const thread of visibleThreads.value) {
+    const at = touched.get(thread.id) ?? 0;
+    while (r < runs.length && runs[r].at > at) list.push(runs[r++]);
+    list.push({ type: "chat", thread, at });
+  }
+  return [...list, ...runs.slice(r)];
+});
+const liveSession = computed(() =>
+  live(skills.runs.state.live) ? (skills.runs.state.live.session ?? "") : "",
+);
+// The run going on says whether it waits for an allow or an answer.
+const runStatus = (head: Head) =>
+  head.id === liveSession.value
+    ? liveState(skills.runs.state.live)
+    : sessionState(head);
+const runLabel = (head: Head) =>
+  [head.name, sessionStates[runStatus(head)], shortWhen(head.started)].join(
+    " · ",
+  );
+const sessionName = computed(
+  () =>
+    sessions.state.list.find((s) => s.id === shown.session)?.name ??
+    (liveSession.value === shown.session
+      ? skills.runs.state.live.run?.name
+      : ""),
+);
 const modules = computed(() => [
   { name: "보고서 생성", route: "generate", icon: FilePlus2 },
   { name: "보고서 이력", route: "history", icon: Files },
@@ -484,25 +1064,55 @@ const modules = computed(() => [
       ]
     : []),
 ]);
-const starters = [
+type Starter = {
+  title: string;
+  detail: string;
+  prompt: string;
+  server?: boolean;
+  edit?: boolean;
+};
+const personalStarters = computed<Starter[]>(() => {
+  if (!work.scope || !work.data?.enabled || !work.data.history) return [];
+  return recentPrompts(harness.threads, work.scope, work.bookmarks).map(
+    (prompt) => ({
+      title: prompt,
+      detail: prompt,
+      prompt,
+      edit: true,
+    }),
+  );
+});
+const quickTasks = computed(() => {
+  if (
+    !work.data?.enabled ||
+    !work.skillsEnabled ||
+    !work.profile?.department ||
+    target.value !== "factor"
+  )
+    return [];
+  return [
+    ...new Set(
+      authoredSkills(skills.db.skills, work.profile.department).map(
+        (s) => s.name,
+      ),
+    ),
+  ];
+});
+const gatewayStarters: Starter[] = [
   {
-    title: "생산 달성률 계산",
-    detail: "목표와 실적을 비교합니다",
-    prompt: "목표 1000개, 생산 783개 달성률 계산해 줘",
-  },
-  {
-    title: "생산 현황 질문",
-    detail: "사내 데이터 조회 · 로그인 필요",
-    prompt: "오늘 생산 현황을 요약해 줘",
-    server: true,
-  },
-  {
-    title: "사용 가능한 도구",
-    detail: "연결된 업무 도구를 확인합니다",
-    prompt: "사용 가능한 도구를 알려 줘",
+    title: "서한 지표 목록",
+    detail: "조회 가능한 지표를 확인합니다",
+    prompt: "서한 MCP 지표 목록",
   },
 ];
-const fieldStarters: typeof starters = [
+const currentStarters = computed(() =>
+  target.value === "factor" || target.value === "claude"
+    ? personalStarters.value
+    : target.value === "gateway"
+      ? gatewayStarters
+      : [],
+);
+const fieldStarters: Starter[] = [
   {
     title: "LMS·SPC 검산",
     detail: "외부 전송 없이 최근 7일 중 자료가 있는 최신 하루를 확인합니다",
@@ -535,33 +1145,79 @@ const fieldStarters: typeof starters = [
     : []),
   {
     title: "오늘 불량 라인",
-    detail: "사번으로 로그인한 서한 리포트에 질문합니다",
+    detail: "서한 리포트에 질문합니다",
     prompt: "오늘 불량라인정리",
   },
 ];
+const loadingPolicy = ref(false);
 let fetchSequence = 0;
 async function refresh() {
   const seq = ++fetchSequence;
   error.value = "";
-  // Never display a policy cached from an earlier visit while the native check runs.
-  if (profile.value?.track === "seohan" && profile.value.approved.length) {
-    profile.value = {
-      ...profile.value,
-      approved: [],
-      policyStatus: undefined,
-      policyExpiresAt: null,
-    };
-  }
+  // Disable use while checking. Publishing an intermediate empty policy
+  // would look like a revocation and erase a valid connection's drafts.
+  loadingPolicy.value = true;
   try {
     const current = await load();
     if (seq !== fetchSequence) return;
     profile.value = current;
-    document.title = `${current.name} 업무 공간 · FACTOR`;
+    document.title = "FACTOR Desktop";
+    if (
+      current.track === "cloud" &&
+      current.managedCompanies &&
+      current.policyKey
+    ) {
+      // The local shell is already usable while account discovery runs.
+      const resolved = await load(props.account.generation);
+      if (seq === fetchSequence) profile.value = resolved;
+    }
   } catch (e) {
-    if (seq === fetchSequence) error.value = String(e);
+    if (seq === fetchSequence) {
+      if (profile.value?.policyKey)
+        profile.value = {
+          ...profile.value,
+          approved: [],
+          policyStatus: "missing",
+          policyExpiresAt: null,
+        };
+      error.value = "설정을 불러올 수 없습니다. 정책을 다시 확인하세요.";
+    }
+  } finally {
+    if (seq === fetchSequence) loadingPolicy.value = false;
   }
 }
 onMounted(refresh);
+function canSaveQuestion(turn: Turn) {
+  return (
+    target.value === "factor" &&
+    work.data?.enabled &&
+    work.data.history &&
+    canRemember(harness.current, turn, work.scope)
+  );
+}
+function questionAction(turn: Turn) {
+  return work.remembered(turn.question)
+    ? "질문 보관 해제"
+    : "다음 대화를 위해 내 질문만 보관";
+}
+async function saveQuestion(turn: Turn) {
+  if (
+    !canSaveQuestion(turn) ||
+    !turn.contextScope ||
+    work.saving ||
+    harness.busy
+  )
+    return;
+  const ok = await work.toggleQuestion(turn.question, turn.contextScope);
+  setNotice(
+    ok
+      ? work.remembered(turn.question)
+        ? "이 PC에 질문만 보관했습니다. 같은 계정과 소속으로 로그인하면 다시 사용할 수 있습니다."
+        : "질문 보관을 해제했습니다."
+      : work.error,
+    5,
+  );
+}
 function setNotice(text: string, seconds = 0) {
   clearTimeout(noticeTimer);
   notice.value = text;
@@ -569,14 +1225,9 @@ function setNotice(text: string, seconds = 0) {
     noticeTimer = setTimeout(() => (notice.value = ""), seconds * 1000);
 }
 // Clear controls outside the conversation store on shared-PC session changes.
-function clearPrivateInputs(keepToday = false) {
+function clearPrivateInputs() {
   resetUsage();
   showExamples.value = false;
-  if (!keepToday) {
-    today.reset();
-    void today.activate(harness.authenticated ? harness.generation : null);
-  }
-  calculatorPrompt.value?.close();
   draft.value = "";
   inspected.value = undefined;
   awayFromEnd.value = false;
@@ -591,17 +1242,65 @@ function clearPrivateInputs(keepToday = false) {
   pluginLogin.value = false;
   sessionEpoch.value++;
 }
+function revoke(target: "company" | "gateway" | "report") {
+  harness.forgetCompany(target);
+  sheets.forget(target);
+  const keep = new Set(
+    harness.threads.flatMap((thread) => thread.turns.map((t) => t.id)),
+  );
+  for (const id of bookmarks) if (!keep.has(id)) bookmarks.delete(id);
+  if (inspected.value && !keep.has(inspected.value))
+    inspected.value = undefined;
+  if (tool.value !== "tasks" && !report.value) tool.value = "tasks";
+  search.value = "";
+  showExamples.value = false;
+}
+watch(
+  () => company.connected.value?.url,
+  (next, previous) => {
+    if (previous && previous !== next) {
+      revoke("company");
+      // Revocation also clears the last enterprise turn, including its error.
+      if (!next && company.error.value && !company.busy.value)
+        setNotice(company.error.value, 10);
+    }
+  },
+  { flush: "sync" },
+);
+watch(
+  gateway.connected,
+  (next, previous) => {
+    if (previous && !next) revoke("gateway");
+  },
+  { flush: "sync" },
+);
+watch(
+  () => harness.generation,
+  (next, previous) => {
+    if (previous && next && previous !== next && harness.authenticated) {
+      revoke("report");
+      sessionEpoch.value++;
+    }
+  },
+  { flush: "sync" },
+);
 watch(
   () => harness.authenticated,
   (active, previous) => {
-    if (active && !previous) void today.activate(harness.generation);
     if (active && !previous && view.value === "report" && pluginLogin.value) {
       pluginLogin.value = false;
       void go("mcp");
+      setNotice(
+        "서한 리포트를 연결했습니다. 입력창에서 ‘서한 리포트’를 선택해 질문하세요.",
+        6,
+      );
     }
     if (previous && !active) {
       endPrompt.value?.close();
-      clearPrivateInputs();
+      revoke("report");
+      pluginLogin.value = false;
+      sessionEpoch.value++;
+      if (view.value === "report") void go("mcp");
     }
   },
   { flush: "sync" },
@@ -609,8 +1308,7 @@ watch(
 watch(
   () => [profile.value?.api, profile.value?.chat, profile.value?.storage],
   (next, old) => {
-    if (old[0] && old.some((value, i) => value !== next[i]))
-      clearPrivateInputs();
+    if (old[0] && old.some((value, i) => value !== next[i])) revoke("report");
   },
 );
 function dismissNotice() {
@@ -619,7 +1317,17 @@ function dismissNotice() {
 // A manual MCP call in flight, or one whose outcome is still unconfirmed,
 // would be lost with its panel. Stay on the screen and say why.
 function held() {
-  if (applying.value) return true;
+  if (applying.value || props.loggingOut) return true;
+  if (company.busy.value) {
+    setNotice(
+      "기업 MCP 연결을 확인하고 있습니다. 완료를 기다리거나 취소하세요.",
+    );
+    return true;
+  }
+  if (gateway.busy.value) {
+    setNotice("브라우저에서 지표 MCP 인증을 마치거나 등록을 취소하세요.");
+    return true;
+  }
   if (view.value !== "mcp" || !mcpBusy.value) return false;
   setNotice(
     "MCP 도구 요청이 아직 정리되지 않았습니다. 응답을 기다리거나, 실행 여부 확인 안내를 마친 뒤 이동하세요.",
@@ -632,13 +1340,24 @@ async function go(
   target?: SettingsSection,
 ) {
   if (applying.value || (to !== "mcp" && held())) return;
+  if (to === "skills") skills.state.started = true;
+  if (
+    ["settings", "mcp", "report"].includes(to) &&
+    capture.state.phase === "recording"
+  )
+    capture.pause();
+  if (to === "chat" && to !== view.value) capture.add("업무 대화 열기");
   if (to === "settings" || to === "mcp") {
     if (!inSettings.value) settingsOpen.value = true;
     section.value = to === "mcp" ? "plugins" : (target ?? "general");
   }
   if (to !== "report") pluginLogin.value = false;
   // Check the current local policy when re-entering settings, including after login.
-  if (to === "mcp" && view.value !== "mcp" && profile.value?.track === "seohan")
+  if (
+    to === "mcp" &&
+    view.value !== "mcp" &&
+    (profile.value?.track === "seohan" || profile.value?.policyKey)
+  )
     void refresh();
   if (to !== "mcp") {
     mcpBusy.value = false;
@@ -655,6 +1374,41 @@ async function go(
 const settingsPane = ref<HTMLElement>();
 const settingsRail = ref<HTMLElement>();
 const pluginPanel = ref<InstanceType<typeof McpPanel>>();
+async function openWork(id?: string, turn?: Turn) {
+  if (held()) return;
+  if (id) {
+    if (skills.state.page === "review" || skills.state.dirty) {
+      await go("skills");
+      skills.state.alert =
+        "작성 중인 내용을 먼저 저장하거나 닫은 뒤 다시 열어 주세요.";
+      return;
+    }
+    const s = skills.all.find((s) => s.id === id);
+    if (!s) {
+      setNotice("해당 스킬이 없습니다. 업무 스킬에서 다시 검색해 주세요.", 5);
+      return;
+    }
+    skills.run(
+      s,
+      turn?.skill?.kind === "draft" ? turn.skill.values : undefined,
+    );
+  }
+  await go("skills");
+}
+// 할 일 추가 on a run's result: the check goes on today's list, which the
+// session says it did or why not.
+function addRunTask(title: string, told: (issue: string) => void) {
+  told(today.add(title));
+}
+function addWorkCheck(name: string) {
+  const issue = today.add(name);
+  if (issue) {
+    skills.state.alert = issue;
+    return;
+  }
+  showTool("tasks");
+  skills.state.notice = "오늘 할 일에 검토를 추가했습니다.";
+}
 async function managePlugin(service: string) {
   const generation = harness.generation;
   await openSettings("plugins");
@@ -695,7 +1449,131 @@ async function selectThread(id: string) {
   restoreConversation();
   await go("chat");
 }
+async function openSession(id: string) {
+  if (held()) return;
+  shown.session = id;
+  await go("run");
+}
+// A run by hand opens its session. One that waits behind another does not
+// move the user later.
+function runNow(a: Automation) {
+  const idle = !skills.runs.state.run && !live(skills.runs.state.live);
+  if (skills.launch(a) && idle) shown.follow = a.id;
+}
+// The list follows the runs: a new one shows at once, one that ended with
+// how it ended, once more a moment later for a record still being written.
+let relist: ReturnType<typeof setTimeout> | undefined;
+watch(liveSession, (session, before) => {
+  if (session && !sessions.state.list.some((s) => s.id === session))
+    void sessions.list();
+  if (!before || before === session) return;
+  void sessions.list();
+  clearTimeout(relist);
+  relist = setTimeout(() => void sessions.list(), 1500);
+});
+onUnmounted(() => clearTimeout(relist));
+watch(
+  () => [skills.runs.state.live.run?.id, liveSession.value] as const,
+  ([id, session]) => {
+    if (session && id === shown.follow) {
+      shown.follow = "";
+      void openSession(session);
+    }
+  },
+);
+watch(
+  () => !!shown.follow && !skills.runs.pending(shown.follow),
+  (gone) => {
+    if (gone) shown.follow = "";
+  },
+);
+// Gone elsewhere before the run started: the user stays there.
+watch(view, () => {
+  shown.follow = "";
+});
+function closePane() {
+  if (pane.value === "open") skills.runs.closePreview();
+  else shown.closed = shown.session;
+  void nextTick(() =>
+    (
+      document.querySelector<HTMLElement>('[data-testid="session-browser"]') ??
+      heading.value
+    )?.focus(),
+  );
+}
+// The width of the pane, as the divider left it, for the next time.
+const paneKey = "factor.browser-pane";
+const paneWidth = ref(0);
+try {
+  paneWidth.value = Number(localStorage.getItem(paneKey)) || 0;
+} catch {
+  // The default width.
+}
+const paneSize = reactive({ pane: 0, body: 0 });
+const paneStyle = computed(() =>
+  paneWidth.value ? { "--pane": paneWidth.value + "px" } : {},
+);
+function setPane(px: number, body: HTMLElement) {
+  const most = Math.max(320, body.clientWidth - 366);
+  paneWidth.value = Math.round(Math.min(most, Math.max(320, px)));
+}
+function keepPane() {
+  try {
+    localStorage.setItem(paneKey, String(paneWidth.value));
+  } catch {
+    // Kept for this window only.
+  }
+}
+function dragPane(e: PointerEvent) {
+  const handle = e.currentTarget as HTMLElement,
+    body = handle.parentElement;
+  if (e.button !== 0 || !body) return;
+  e.preventDefault();
+  handle.setPointerCapture(e.pointerId);
+  const move = (ev: PointerEvent) =>
+    setPane(
+      body.getBoundingClientRect().right - ev.clientX - handle.offsetWidth / 2,
+      body,
+    );
+  const end = () => {
+    handle.removeEventListener("pointermove", move);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("pointercancel", end);
+    keepPane();
+  };
+  handle.addEventListener("pointermove", move);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+// The divider moves left and right, widening and narrowing the browser;
+// Home takes it to the narrowest browser, End to the widest.
+function nudgePane(e: KeyboardEvent) {
+  const body = (e.currentTarget as HTMLElement).parentElement;
+  const now = paneSize.pane;
+  const to = {
+    ArrowLeft: now + 32,
+    ArrowRight: now - 32,
+    Home: 0,
+    End: Infinity,
+  }[e.key];
+  if (!body || to === undefined) return;
+  e.preventDefault();
+  setPane(to, body);
+  keepPane();
+}
+// The divider tells the browser's share of the width, between the least
+// and the most the layout gives it (setPane and the pane's grid column).
+const share = (px: number) =>
+  paneSize.body ? Math.round((100 * px) / paneSize.body) : 0;
+const paneRange = computed(() => {
+  const least = share(320);
+  return { least, most: Math.max(least, share(paneSize.body - 367)) };
+});
+const panePosition = computed(() =>
+  paneSize.body ? share(paneSize.pane) : undefined,
+);
 async function send(value?: string) {
+  if (agentPick.value) return;
   const typed = value === undefined;
   const text = (typed ? draft.value : value).trim();
   if (!text || harness.busy) return;
@@ -715,8 +1593,28 @@ async function send(value?: string) {
     draft.value = text;
   await sent;
 }
-async function editQuestion(q: string) {
+async function editQuestion(q: string, turn?: Turn) {
   if (harness.busy) return;
+  // Editing a question returns to the FACTOR question box.
+  agentPick.value = null;
+  if (turn) {
+    const source =
+      turn.enterprise ??
+      (turn.source === "server"
+        ? "report"
+        : turn.source === "factor"
+          ? "factor"
+          : turn.source === "account"
+            ? "claude"
+            : undefined);
+    if (source && source !== target.value) {
+      chooseTarget(source);
+      if (target.value !== source) {
+        setNotice("이 질문에 사용한 연결을 먼저 확인하세요.", 6);
+        return;
+      }
+    }
+  }
   showExamples.value = false;
   if (draft.value.trim() && draft.value !== q) {
     setNotice(
@@ -730,13 +1628,79 @@ async function editQuestion(q: string) {
   await nextTick();
   composer.value?.focus();
 }
-async function useStarter(starter: (typeof starters)[number]) {
+function undoChoice(text: string, turn: Turn) {
+  if (
+    !harness.busy &&
+    turn.id === latest.value?.id &&
+    text &&
+    draft.value === text
+  ) {
+    draft.value = "";
+    setNotice("");
+  }
+}
+watch(
+  clarifying,
+  async (turn) => {
+    if (!turn || turn.clarification?.spec.kind !== "detail" || !replying.value)
+      return;
+    await nextTick();
+    if (
+      view.value !== "chat" ||
+      turn.id !== clarifying.value?.id ||
+      draft.value.trim()
+    )
+      return;
+    const focused = document.activeElement;
+    if (
+      focused === document.body ||
+      focused === composer.value ||
+      focused?.closest(".composer")
+    )
+      composer.value?.focus({ preventScroll: true });
+  },
+  { flush: "post" },
+);
+const chosen = new WeakMap<Turn, string>();
+function answerClarification(turn: Turn, label: string) {
+  if (harness.busy || clarifying.value?.id !== turn.id || !replying.value)
+    return;
+  if (draft.value === chosen.get(turn)) draft.value = "";
+  chosen.delete(turn);
+  if (!label) {
+    setNotice("");
+    composer.value?.focus();
+    return;
+  }
+  if (!draft.value.trim()) chosen.set(turn, label);
+  void editQuestion(label, turn);
+}
+function toggleClarification(turn: Turn) {
+  if (harness.busy || clarifying.value?.id !== turn.id || !turn.clarification)
+    return;
+  if (replying.value) answerClarification(turn, "");
+  turn.clarification.status = replying.value ? "skipped" : "waiting";
+  void nextTick(() => composer.value?.focus());
+}
+async function localExample(id: "task" | "rate") {
+  if (held() || harness.busy) return;
+  await go("chat");
+  if (view.value !== "chat" || harness.busy) return;
+  chooseTarget("factor");
+  await editQuestion(
+    id === "task"
+      ? "내일 오전 9시에 보고서 확인 추가해 줘"
+      : "목표 1,000개 실적 783개 달성률과 잔여 수량 계산해 줘",
+  );
+}
+async function useStarter(starter: Starter) {
   showExamples.value = false;
+  if (starter.edit) return editQuestion(starter.prompt);
   if (starter.server && !profile.value?.api) {
     // Hold the question; it is sent only when the user presses send later.
     if (!draft.value.trim()) draft.value = starter.prompt;
     setNotice(
-      "이 질문은 사내 서버 연결이 필요합니다. 주소를 적용하고 로그인한 뒤 업무 대화에서 직접 전송하세요. 질문은 입력창에 남겨 두었습니다.",
+      "서버 주소를 적용하고 서한 리포트를 연결한 뒤 대화 대상을 선택해 직접 전송하세요. 질문은 입력창에 남겨 두었습니다.",
     );
     await go("settings", true);
     return;
@@ -749,8 +1713,21 @@ function keydown(e: KeyboardEvent) {
     void send();
   }
 }
+function focusConnector() {
+  settingsPane.value
+    ?.querySelector<HTMLElement>('[data-testid="register-report"]')
+    ?.focus();
+}
 async function loginForPlugin() {
-  if (held() || opening.value) return;
+  if (
+    held() ||
+    opening.value ||
+    harness.busy ||
+    harness.authenticated ||
+    !profile.value?.api ||
+    view.value !== "mcp"
+  )
+    return;
   pluginLogin.value = true;
   try {
     await openReport("chat", true);
@@ -763,32 +1740,6 @@ async function loginForPlugin() {
     );
   }
 }
-const returnAfterSignIn = ref<"chat" | "account" | false>(false);
-async function signIn() {
-  if (held() || opening.value || harness.busy || !profile.value?.api) return;
-  returnAfterSignIn.value =
-    inSettings.value && section.value === "account" ? "account" : "chat";
-  try {
-    await openReport("chat", true);
-  } catch (e) {
-    returnAfterSignIn.value = false;
-    setNotice(String(e));
-  }
-}
-watch(
-  () => harness.authenticated,
-  (ready) => {
-    if (ready && returnAfterSignIn.value && view.value === "report") {
-      const target = returnAfterSignIn.value;
-      returnAfterSignIn.value = false;
-      if (target === "account") void openSettings("account");
-      else void returnToChat();
-    }
-  },
-);
-watch(view, (to) => {
-  if (to !== "report") returnAfterSignIn.value = false;
-});
 async function openReport(
   route: string,
   forLogin = false,
@@ -812,9 +1763,15 @@ async function openReport(
     );
     return;
   }
+  if (!harness.authenticated && !forLogin) {
+    await openSettings("plugins");
+    setNotice("플러그인에서 서한 리포트를 연결해 주세요.");
+    return;
+  }
+  if (forLogin && !pluginLogin.value) return;
   await go("report");
   try {
-    await openPage(route, document);
+    await openPage(forLogin ? "register" : route, document);
   } catch (e) {
     if (forLogin) {
       await go("chat");
@@ -850,8 +1807,7 @@ async function endSession() {
   try {
     await harness.endSession();
     endPrompt.value?.close();
-    await go("chat");
-    composer.value?.focus();
+    await go("mcp");
   } catch (e) {
     endError.value = String(e);
   } finally {
@@ -871,7 +1827,7 @@ async function clearAll() {
     setNotice("이 창의 사용량을 초기화했습니다.", 5);
   } else {
     harness.clear();
-    clearPrivateInputs(true);
+    clearPrivateInputs();
   }
   await nextTick();
   heading.value?.focus();
@@ -910,6 +1866,40 @@ function followLatest() {
   const el = transcript.value;
   if (el) el.scrollTop = latest.value ? el.scrollHeight : 0;
 }
+// The composer and transcript change height independently when the panel
+// opens or the window shrinks. Keep bottom-aligned interactive replies in
+// reach without moving a reader who scrolled back.
+watch(
+  [
+    transcript,
+    () => latest.value?.id,
+    () => !!latest.value?.clarification || !!latest.value?.learning,
+  ],
+  ([pane, , interactive], _, onCleanup) => {
+    if (!pane || !interactive) return;
+    const resize = new ResizeObserver(() => {
+      if (
+        awayFromEnd.value ||
+        view.value !== "chat" ||
+        transcript.value !== pane
+      )
+        return;
+      const answer = pane.querySelector<HTMLElement>(
+        ".turn:last-of-type .answer",
+      );
+      if (answer && answer.offsetHeight > pane.clientHeight - 16) {
+        pane.scrollTop +=
+          answer.getBoundingClientRect().top -
+          pane.getBoundingClientRect().top -
+          8;
+        recordScroll();
+      } else followLatest();
+    });
+    resize.observe(pane);
+    onCleanup(() => resize.disconnect());
+  },
+  { flush: "post" },
+);
 watch(
   [() => harness.current.id, () => latest.value?.id, view],
   () => {
@@ -921,7 +1911,10 @@ watch(
 watch(
   [
     () =>
-      latest.value?.source === "server" ? undefined : latest.value?.answer,
+      latest.value &&
+      ["server", "factor", "account"].includes(latest.value.source)
+        ? undefined
+        : latest.value?.answer,
     () => latest.value?.phase,
   ],
   ([, phase], [, previous]) => {
@@ -932,8 +1925,9 @@ watch(
     if (
       pane &&
       phase === "done" &&
-      previous === "streaming" &&
-      latest.value?.source === "server" &&
+      ((previous === "streaming" && latest.value?.source === "server") ||
+        (latest.value?.enterprise === "company" &&
+          (previous === "confirming" || previous === "running"))) &&
       (latest.value.preview || latest.value.workdayNote)
     ) {
       const answer = pane.querySelector<HTMLElement>(
@@ -1027,8 +2021,10 @@ const production = computed(() => {
     >
       <SettingsRail
         :active="section"
+        :agents="enabledAgents.length > 0"
+        :advice="cloud"
         :compact="viewport <= 600"
-        :name="profile?.name || 'FACTOR'"
+        :name="displayName(account)"
         :status="settingsStatus"
         :applying="applying"
         @select="openSettings"
@@ -1066,7 +2062,19 @@ const production = computed(() => {
           <MessageSquare />업무 대화
         </button>
         <button
-          v-for="item in cloud ? [] : modules"
+          title="업무 스킬"
+          data-testid="nav-skills"
+          :aria-current="view === 'skills' ? 'page' : undefined"
+          @click="openWork()"
+        >
+          <Blocks />업무 스킬<span
+            v-if="skills.state.newCount"
+            class="skill-count"
+            >{{ skills.state.newCount }}</span
+          >
+        </button>
+        <button
+          v-for="item in cloud || !harness.authenticated ? [] : modules"
           :key="item.route"
           :title="item.name"
           :disabled="opening"
@@ -1081,7 +2089,7 @@ const production = computed(() => {
           <component :is="item.icon" />{{ item.name }}
         </button>
         <button
-          v-if="!cloud && profile?.api && entries.length"
+          v-if="entries.length"
           title="이 창의 초안"
           @click="go('history')"
           :aria-current="view === 'history' ? 'page' : undefined"
@@ -1096,7 +2104,7 @@ const production = computed(() => {
             aria-label="대화 검색"
             title="대화 검색"
             @click="toggleSearch"
-            v-if="recent.length || searchOpen"
+            v-if="recent.length || sessions.state.list.length || searchOpen"
           >
             <Search v-if="!searchOpen" /><X v-else />
           </button>
@@ -1111,31 +2119,70 @@ const production = computed(() => {
           @keydown.esc="toggleSearch"
         />
         <div class="recent-list">
-          <p v-if="!visibleThreads.length">
+          <p
+            v-if="journalFault"
+            class="recent-fault"
+            data-testid="recent-fault"
+          >
+            실행 세션 목록을 읽지 못함 · 이 PC 저장 공간 확인
+          </p>
+          <p v-if="!recents.length">
             {{ search ? "검색 결과가 없습니다." : "아직 대화가 없습니다." }}
           </p>
-          <button
-            v-for="thread in visibleThreads"
-            :key="thread.id"
-            :aria-current="
-              view === 'chat' && harness.current.id === thread.id
-                ? 'true'
-                : undefined
-            "
-            :disabled="harness.busy"
-            :title="thread.title"
-            @click="selectThread(thread.id)"
+          <template
+            v-for="item in recents"
+            :key="item.type === 'run' ? 'r' + item.head.id : item.thread.id"
           >
-            <FilePenLine
-              v-if="thread.draft.trim()"
-              :size="15"
-              aria-hidden="true"
-            />
-            <span
-              ><b v-if="thread.draft.trim()" class="draft-flag">초안 </b
-              >{{ thread.title }}</span
+            <button
+              v-if="item.type === 'run'"
+              class="recent-run"
+              data-testid="recent-run"
+              :data-state="runStatus(item.head)"
+              :aria-current="
+                view === 'run' && shown.session === item.head.id
+                  ? 'true'
+                  : undefined
+              "
+              :title="
+                [
+                  item.head.name,
+                  sessionStates[runStatus(item.head)],
+                  stamp(item.head.started),
+                ].join(' · ')
+              "
+              :aria-label="runLabel(item.head)"
+              @click="openSession(item.head.id)"
             >
-          </button>
+              <Zap :size="15" aria-hidden="true" /><span>{{
+                item.head.name
+              }}</span
+              ><small
+                >{{ sessionStates[runStatus(item.head)] }} ·
+                {{ shortWhen(item.head.started) }}</small
+              >
+            </button>
+            <button
+              v-else
+              :aria-current="
+                view === 'chat' && harness.current.id === item.thread.id
+                  ? 'true'
+                  : undefined
+              "
+              :disabled="harness.busy"
+              :title="item.thread.title"
+              @click="selectThread(item.thread.id)"
+            >
+              <FilePenLine
+                v-if="item.thread.draft.trim()"
+                :size="15"
+                aria-hidden="true"
+              />
+              <span
+                ><b v-if="item.thread.draft.trim()" class="draft-flag">초안 </b
+                >{{ item.thread.title }}</span
+              >
+            </button>
+          </template>
         </div>
       </section>
       <div class="sidebar-bottom">
@@ -1147,20 +2194,16 @@ const production = computed(() => {
         >
           <Settings /><span>환경설정</span>
         </button>
-        <div class="tenant">
-          <Building2 :size="17" /><b>{{ profile?.name || "서한" }}</b
-          ><small>{{
-            onSite
-              ? "현장 PC"
-              : profile?.site
-                ? "서한 서버"
-                : profile?.verification
-                  ? "검증판"
-                  : cloud
-                    ? "클라우드"
-                    : "사내망"
-          }}</small>
-        </div>
+        <button
+          type="button"
+          class="tenant account-link"
+          data-testid="open-factor-account"
+          :title="account.email"
+          @click="openSettings('account')"
+        >
+          <Building2 :size="17" /><b>{{ displayName(account) }}</b>
+          <small>계정</small>
+        </button>
       </div>
     </aside>
     <main class="workspace">
@@ -1207,7 +2250,14 @@ const production = computed(() => {
         >
           <Settings :size="18" />
         </button>
-        <h1 ref="heading" tabindex="-1" data-tauri-drag-region>{{ title }}</h1>
+        <h1
+          ref="heading"
+          tabindex="-1"
+          data-tauri-drag-region
+          :title="view === 'chat' && latest ? title : undefined"
+        >
+          {{ title }}
+        </h1>
         <span
           class="title-drag"
           data-testid="window-drag"
@@ -1215,20 +2265,11 @@ const production = computed(() => {
           aria-hidden="true"
         ></span>
         <button
-          v-if="onSite && !harness.authenticated && view !== 'report'"
-          data-testid="field-login"
-          class="employee-login"
-          :disabled="opening || harness.busy"
-          @click="signIn"
-        >
-          서한 로그인
-        </button>
-        <button
           v-if="harness.authenticated && !cloud"
           data-testid="end-session"
           class="icon end-session"
-          title="이 PC에서 세션 종료"
-          aria-label="이 PC에서 세션 종료"
+          title="서한 리포트 연결 해제"
+          aria-label="서한 리포트 연결 해제"
           @click="askEndSession"
         >
           <LogOut :size="18" />
@@ -1252,7 +2293,7 @@ const production = computed(() => {
           <ListChecks :size="19" />
         </button>
         <button
-          v-if="!inSettings"
+          v-if="!inSettings && !pane"
           class="icon"
           data-testid="toggle-right"
           :title="
@@ -1269,9 +2310,13 @@ const production = computed(() => {
         >
           <PanelRight :size="19" />
         </button>
-        <WindowControls @failure="setNotice($event, 8)" />
+        <WindowControls
+          :before-close="canLeaveWithTasks"
+          @failure="setNotice($event, 8)"
+        />
       </header>
       <dialog
+        v-if="!cloud"
         ref="endPrompt"
         @close="pausePage(false)"
         class="end-prompt"
@@ -1279,12 +2324,10 @@ const production = computed(() => {
         aria-describedby="end-detail"
         @cancel="ending && $event.preventDefault()"
       >
-        <h2 id="end-title">이 PC에서 세션을 종료할까요?</h2>
+        <h2 id="end-title">서한 리포트 연결을 해제할까요?</h2>
         <p id="end-detail">
-          리포트 세션과 문서 창을 닫고 이 창의 일회성 할 일, 대화, 초안과 도구
-          입력값을 지웁니다. 계정의 반복 일정은 이 PC에 남으며 같은 계정으로
-          다시 로그인하면 표시됩니다. 설정한 서버 주소와 사내 대화 기록도
-          유지됩니다.
+          서한 리포트 창을 닫고 이 연결의 대화와 관련 초안을 지웁니다. FACTOR
+          일반 대화와 오늘 할 일, 서버에 저장한 보고서는 유지됩니다.
         </p>
         <p v-if="endError" role="alert">{{ endError }}</p>
         <div class="row actions">
@@ -1312,6 +2355,17 @@ const production = computed(() => {
         }}<button class="secondary" @click="refresh">설정 다시 불러오기</button>
       </div>
       <div class="shell-status" role="status">
+        <SkillBar
+          :capture="capture"
+          :studio="skills"
+          :can-resume="
+            view === 'chat' || view === 'skills' || view === 'history'
+          "
+          :viewing="view === 'run' ? shown.session : ''"
+          @open="openWork()"
+          @session="openSession"
+          @away="heading?.focus()"
+        />
         <TodayReminder
           v-if="reminders.length"
           :key="reminders[0].id"
@@ -1354,8 +2408,46 @@ const production = computed(() => {
         :class="{
           'with-panel': showRight,
           'with-paper': showPaper && showRight,
+          'with-browser': !!pane,
         }"
+        :style="pane ? paneStyle : undefined"
       >
+        <SkillStudio
+          v-if="skills.state.started"
+          v-show="view === 'skills'"
+          :active="view === 'skills'"
+          :studio="skills"
+          :capture="capture"
+          :department="
+            () =>
+              work.ready() && work.data?.profile
+                ? work.profile?.department
+                : undefined
+          "
+          :shared="today.shared.value"
+          @check="addWorkCheck"
+          :sessions="sessions.state.list"
+          @session="openSession"
+          @launch="runNow"
+          :agents="enabledAgents"
+          @settings="openSettings('agents')"
+        />
+        <RunSession
+          v-if="view === 'run' && shown.session"
+          :id="shown.session"
+          :key="shown.session"
+          :studio="skills"
+          :sessions="sessions"
+          :pane="pane === 'run'"
+          :agents="enabledAgents"
+          :recording="capture.state.phase !== 'idle'"
+          @browser="shown.closed = ''"
+          @again="runNow"
+          @removed="returnToChat"
+          @settings="openSettings('agents')"
+          @review="go('skills')"
+          @task="addRunTask"
+        />
         <section
           v-if="view === 'report'"
           ref="surface"
@@ -1412,7 +2504,11 @@ const production = computed(() => {
             aria-label="업무 대화"
           >
             <h2 v-if="!latest" class="greeting">
-              {{ cloud ? "무엇을 계산할까요?" : "무엇을 도와드릴까요?" }}
+              {{
+                target === "factor" || target === "claude"
+                  ? "무엇을 도와드릴까요?"
+                  : "어떤 자료가 필요하세요?"
+              }}
             </h2>
             <div
               v-show="latest"
@@ -1452,7 +2548,27 @@ const production = computed(() => {
                   </div>
                   <div class="answer">
                     <div class="answer-heading">
-                      <img :src="mark" alt="" /><b>FACTOR</b
+                      <img
+                        v-if="turn.source === 'account' && answeredBy(turn)"
+                        class="account-brand"
+                        :src="answeredBy(turn)"
+                        alt=""
+                      /><Cloud
+                        v-else-if="turn.source === 'account'"
+                        class="account-mark"
+                        :size="18"
+                        aria-hidden="true"
+                      /><img v-else :src="mark" alt="" /><b
+                        :data-testid="
+                          turn.source === 'account'
+                            ? 'turn-source-account'
+                            : undefined
+                        "
+                        >{{
+                          turn.source === "account"
+                            ? (turn.via ?? agentCopy.chat.source)
+                            : "FACTOR"
+                        }}</b
                       ><span
                         class="phase"
                         :class="{ 'sr-only': liveServerReply(turn) }"
@@ -1467,6 +2583,7 @@ const production = computed(() => {
                     <ToolActivity
                       v-if="
                         turn.activity &&
+                        !turn.clarification &&
                         !liveServerReply(turn) &&
                         !reportProcess(turn)
                       "
@@ -1490,7 +2607,7 @@ const production = computed(() => {
                       :insight="turn.workdayNote"
                       :busy="harness.busy"
                       :latest="turn.id === latest?.id"
-                      @choose="editQuestion"
+                      @choose="editQuestion($event, turn)"
                     />
                     <details
                       v-if="turn.workdayNote?.scopeMismatch"
@@ -1508,11 +2625,14 @@ const production = computed(() => {
                     <GraphPreview
                       v-else-if="turn.phase === 'done' && turn.preview"
                       :value="turn.preview"
+                      :company="turn.enterprise === 'company'"
                       :typing-prefix="typingPrefix(turn)"
                       :review="turn.workdayNote?.review"
                       :qualify-prose="turn.workdayNote?.qualifyProse"
                       :photo-generation="
-                        profile?.site && harness.authenticated
+                        turn.source === 'server' &&
+                        profile?.site &&
+                        harness.authenticated
                           ? harness.generation
                           : undefined
                       "
@@ -1520,7 +2640,8 @@ const production = computed(() => {
                       :draft="turn.id === latest?.id ? draft : ''"
                       :busy="harness.busy"
                       :latest="turn.id === latest?.id"
-                      @choose="editQuestion"
+                      @choose="editQuestion($event, turn)"
+                      @undo="undoChoice($event, turn)"
                       @open="openReport('chat', false, $event)"
                     />
                     <AnswerText
@@ -1531,9 +2652,16 @@ const production = computed(() => {
                       :question="turn.question"
                       qualify
                     />
+                    <AnswerText
+                      v-else-if="turn.clarification"
+                      :text="turn.answer"
+                      :question="turn.question"
+                    />
                     <LiveReply
                       v-else-if="
-                        turn.source === 'server' &&
+                        (turn.source === 'server' ||
+                          turn.source === 'factor' ||
+                          turn.source === 'account') &&
                         turn.timing &&
                         (turn.phase === 'streaming' || turn.phase === 'done')
                       "
@@ -1542,7 +2670,15 @@ const production = computed(() => {
                       @paint="onReplyPaint"
                       @opening="onReplyOpening"
                     />
-                    <p v-else-if="turn.answer" class="answer-text">
+                    <p
+                      v-else-if="turn.answer"
+                      v-show="
+                        !turn.scheduling ||
+                        !turn.taskAction ||
+                        turn.taskAction.status === 'proposed'
+                      "
+                      class="answer-text"
+                    >
                       {{ turn.answer }}
                     </p>
                     <p v-else>
@@ -1558,6 +2694,24 @@ const production = computed(() => {
                               : phases[turn.phase]
                       }}
                     </p>
+                    <SkillResponse
+                      v-if="turn.phase === 'done' && turn.skill"
+                      :result="turn.skill"
+                      :skills="skills.all"
+                      @open="(id) => openWork(id, turn)"
+                    />
+                    <TaskAction
+                      v-if="turn.phase === 'done' && turn.taskAction"
+                      :task="taskView(turn).task"
+                      :local="!today.shared.value"
+                      :status="taskView(turn).status"
+                      :error="turn.taskAction.error || ''"
+                      :busy="!!addingTask || harness.busy"
+                      :adding="addingTask === turn.id"
+                      @add="registerTask(turn)"
+                      @open="showScheduled(turn.taskAction.id!, true)"
+                      @dismiss="dismissTask(turn)"
+                    />
                     <ReportSources
                       v-if="
                         turn.reportInputs?.length && turn.phase !== 'cancelled'
@@ -1567,12 +2721,45 @@ const production = computed(() => {
                       @open="openPriorDraft(turn)"
                     />
                     <button
-                      v-if="phaseOf(turn) === 'setup' && !cloud"
+                      v-if="
+                        phaseOf(turn) === 'setup' &&
+                        turn.needsConnector &&
+                        !turn.seohan &&
+                        !turn.enterprise &&
+                        company.connected.value
+                      "
                       class="secondary turn-action"
-                      @click="turn.seohan ? showSeohanSetup() : go('settings')"
+                      data-testid="company-retry"
+                      :disabled="harness.busy"
+                      @click="openCompanyChat(turn.question)"
+                    >
+                      {{ company.connected.value.name }}에 질문 입력
+                    </button>
+                    <button
+                      v-else-if="
+                        phaseOf(turn) === 'setup' &&
+                        (!cloud || turn.needsConnector || turn.needsAccount)
+                      "
+                      class="secondary turn-action"
+                      :data-testid="
+                        turn.needsAccount ? 'turn-account-settings' : undefined
+                      "
+                      @click="
+                        turn.needsAccount
+                          ? openSettings('agents')
+                          : turn.needsConnector
+                            ? openSettings('plugins')
+                            : turn.seohan
+                              ? showSeohanSetup()
+                              : go('settings')
+                      "
                     >
                       <Settings2 :size="16" />{{
-                        turn.seohan ? "플러그인 설정 열기" : "환경설정 열기"
+                        turn.needsAccount
+                          ? agentCopy.toSettings
+                          : turn.needsConnector || turn.seohan
+                            ? "플러그인 설정 열기"
+                            : "환경설정 열기"
                       }}
                     </button>
                     <template v-if="turn.seohan && turn.phase === 'done'">
@@ -1589,7 +2776,7 @@ const production = computed(() => {
                         type="button"
                         class="secondary turn-action"
                         data-testid="seohan-followup"
-                        @click="editQuestion(turn.followup)"
+                        @click="editQuestion(turn.followup, turn)"
                       >
                         {{
                           turn.seohan === "seohan_catalog"
@@ -1602,6 +2789,7 @@ const production = computed(() => {
                       v-if="
                         selected &&
                         turn.id === selected.id &&
+                        !turn.clarification &&
                         !liveServerReply(turn)
                       "
                       :key="turn.id"
@@ -1707,6 +2895,10 @@ const production = computed(() => {
                             <dd>이 대화의 직전 조회</dd>
                           </template>
                         </dl>
+                        <template v-else-if="selected.enterprise === 'company'">
+                          <h4>조회할 질문</h4>
+                          <blockquote>{{ selected.question }}</blockquote>
+                        </template>
                         <template v-else-if="!sendApproval(selected)">
                           <h4>전달할 입력값</h4>
                           <pre>{{ json(selected.approval.arguments) }}</pre>
@@ -1719,7 +2911,9 @@ const production = computed(() => {
                             {{
                               sendApproval(selected)
                                 ? "질문 전송 확인"
-                                : "확인하고 실행 승인"
+                                : selected.enterprise === "company"
+                                  ? "연결 중 자동 조회 허용"
+                                  : "확인하고 실행 승인"
                             }}</button><button
                             class="secondary full"
                             @click="harness.decide(false)"
@@ -1773,15 +2967,16 @@ const production = computed(() => {
                         동안 응답이 없으면 도구를 실행하지 않고 창을 닫습니다.
                       </p>
                       <p
-                        v-if="phaseOf(selected) === 'setup' && !selected.seohan"
+                        v-if="
+                          phaseOf(selected) === 'setup' &&
+                          !selected.seohan &&
+                          !selected.needsConnector &&
+                          !selected.needsAccount
+                        "
                         class="message"
                       >
-                        {{
-                          cloud
-                            ? "이 버전에서는 사내 AI 질문을 지원하지 않습니다."
-                            : "사내 서버 주소를 적용한 뒤 다시 질문하세요."
-                        }}
-                        이 질문은 전송하지 않았습니다.
+                        등록된 기업 연결을 확인하세요. 이 질문은 전송하지
+                        않았습니다.
                       </p>
                       <p
                         v-if="phaseOf(selected) === 'uncertain'"
@@ -1812,7 +3007,16 @@ const production = computed(() => {
                         <summary>
                           처리 과정
                           <span>{{
-                            sources[sourceOf(selected)] || "처리 위치 미확인"
+                            selected.skill
+                              ? "이 PC · 업무 스킬"
+                              : selected.scheduling
+                                ? "이 PC · 오늘 할 일"
+                                : selected.source === "local" && selected.result
+                                  ? "이 PC · 로컬 계산"
+                                  : (sourceOf(selected) === "account" &&
+                                      selected.via) ||
+                                    sources[sourceOf(selected)] ||
+                                    "처리 위치 미확인"
                           }}</span>
                         </summary>
                         <TurnSteps :turn="selected" />
@@ -1833,8 +3037,34 @@ const production = computed(() => {
                     >
                       <TurnSteps :turn="turn" />
                     </ToolActivity>
+                    <ClarificationChoices
+                      v-if="turn.clarification"
+                      :ask="turn.clarification"
+                      :answer="turn.answer"
+                      :active="clarifying?.id === turn.id"
+                      :draft="clarifying?.id === turn.id ? draft : ''"
+                      :busy="harness.busy"
+                      @choose="answerClarification(turn, $event)"
+                      @toggle="toggleClarification(turn)"
+                    />
+                    <RuleSuggestion
+                      v-if="
+                        turn.learning &&
+                        target === 'factor' &&
+                        work.data?.enabled &&
+                        turn.learning.scope === work.scope &&
+                        turn.learning.status !== 'dismissed'
+                      "
+                      :candidate="turn.learning"
+                      :busy="harness.busy || work.saving || work.loading"
+                      :error="work.error"
+                      @remember="work.remember(turn.learning)"
+                      @dismiss="turn.learning.status = 'dismissed'"
+                      @manage="openSettings('account')"
+                    />
                     <div
                       v-if="
+                        !turn.clarification &&
                         [
                           'done',
                           'cancelled',
@@ -1849,6 +3079,7 @@ const production = computed(() => {
                         v-if="
                           turn.phase === 'done' &&
                           turn.answer &&
+                          !turn.scheduling &&
                           !turn.workdayNote?.scopeMismatch
                         "
                         :text="answerForExport(turn)"
@@ -1859,14 +3090,19 @@ const production = computed(() => {
                         :disabled="harness.busy"
                         type="button"
                         title="질문 편집"
-                        @click="editQuestion(turn.question)"
+                        @click="editQuestion(turn.question, turn)"
                       >
                         <FilePenLine :size="15" /><span class="sr-only"
                           >질문 편집</span
                         >
                       </button>
                       <button
-                        v-if="turn.phase === 'done'"
+                        v-if="
+                          turn.phase === 'done' &&
+                          !turn.taskAction &&
+                          !turn.skill &&
+                          !turn.scheduling
+                        "
                         type="button"
                         @click="addTodo(turn.question)"
                         title="질문을 할 일 입력란에 넣기"
@@ -1876,7 +3112,27 @@ const production = computed(() => {
                         >
                       </button>
                       <button
-                        v-if="!cloud && canInclude(turn)"
+                        v-if="canSaveQuestion(turn)"
+                        type="button"
+                        data-testid="remember-question"
+                        :disabled="harness.busy || work.saving || work.loading"
+                        :aria-pressed="work.remembered(turn.question)"
+                        :aria-label="questionAction(turn)"
+                        :title="questionAction(turn)"
+                        @click="saveQuestion(turn)"
+                      >
+                        <Bookmark
+                          :size="15"
+                          :fill="
+                            work.remembered(turn.question)
+                              ? 'currentColor'
+                              : 'none'
+                          "
+                          aria-hidden="true"
+                        />
+                      </button>
+                      <button
+                        v-if="canInclude(turn)"
                         type="button"
                         data-testid="include-answer"
                         :class="{
@@ -1936,45 +3192,49 @@ const production = computed(() => {
                 aria-label="질문 입력"
                 @submit.prevent="send()"
               >
+                <AgentPanel
+                  v-if="agentPick"
+                  :key="agentPick"
+                  :tool="agentPick"
+                  :generation="account.generation"
+                  @settings="openSettings('agents')"
+                />
                 <label class="sr-only" for="question">업무 질문</label
                 ><textarea
                   id="question"
+                  v-show="!agentPick"
                   ref="composer"
                   v-model="draft"
                   data-testid="composer"
                   maxlength="4000"
                   rows="2"
-                  :placeholder="
-                    onSite
-                      ? '불량 라인이나 생산 실적을 물어보세요'
-                      : cloud
-                        ? '목표와 생산 수량을 입력하거나 도구 목록을 물어보세요'
-                        : 'FACTOR에 질문하세요'
-                  "
+                  :placeholder="replying ? '답변을 입력하세요' : promptHint"
                   @keydown="keydown"
                 ></textarea>
                 <div class="composer-bottom">
-                  <button
-                    type="button"
-                    class="quick-tools"
-                    title="설정에서 플러그인 열기"
-                    aria-label="플러그인"
-                    data-testid="composer-plugins"
-                    @click="go('mcp')"
-                  >
-                    <Plug :size="17" />도구
-                  </button>
-                  <button
-                    type="button"
-                    class="calc-trigger"
-                    aria-haspopup="dialog"
-                    aria-label="생산 달성률 계산기 열기"
-                    title="생산 달성률 계산기"
-                    data-testid="open-calculator"
-                    @click="openCalculator"
-                  >
-                    <CalcIcon :size="17" /><span>계산기</span>
-                  </button>
+                  <ChatSource
+                    :model-value="agentPick ? pickerId(agentPick) : target"
+                    :options="targets"
+                    :tools="agentChoices"
+                    :tools-title="agentCopy.pickerGroup"
+                    :disabled="harness.busy"
+                    :models="
+                      enabledAgents.includes('claude') ? claudeModels : []
+                    "
+                    :model="claudeModel"
+                    :efforts="claudeEfforts"
+                    :effort="claudeEffort"
+                    :apis="apiGroups"
+                    :api="activeApi"
+                    :reads="claudeCompany"
+                    :reads-on="claudeReads"
+                    @update:model-value="chooseSource"
+                    @update:model="chooseModel"
+                    @update:effort="pickEffort"
+                    @update:api="chooseApi"
+                    @update:reads-on="changeReads"
+                    @manage="go('mcp')"
+                  />
                   <button
                     v-if="onSite && latest"
                     type="button"
@@ -1988,7 +3248,11 @@ const production = computed(() => {
                     <MessageSquare :size="16" /><span>예시</span>
                   </button>
                   <button
-                    v-if="seohanTools.includes('seohan_catalog')"
+                    v-if="
+                      target === 'gateway' &&
+                      gateway.connected.value &&
+                      seohanTools.includes('seohan_catalog')
+                    "
                     type="button"
                     class="quick-tools"
                     title="서한 MCP에서 조회 가능한 월별 지표 확인"
@@ -1996,7 +3260,7 @@ const production = computed(() => {
                     :disabled="harness.busy"
                     @click="send('서한 MCP 지표 목록')"
                   >
-                    <Building2 :size="17" />서한 지표
+                    <Building2 :size="17" /><span>지표 목록</span>
                   </button>
                   <span class="fill"></span>
                   <button
@@ -2008,7 +3272,7 @@ const production = computed(() => {
                   >
                     <Square :size="14" />취소</button
                   ><button
-                    v-else
+                    v-else-if="!agentPick"
                     class="send-button"
                     :disabled="!draft.trim()"
                     aria-label="질문 보내기"
@@ -2019,18 +3283,22 @@ const production = computed(() => {
                 </div>
               </form>
               <div
-                v-if="!latest || (onSite && showExamples)"
+                v-if="
+                  (!latest && (onSite || currentStarters.length)) ||
+                  (onSite && showExamples)
+                "
                 class="quick-asks"
                 aria-label="예시 질문"
+                v-show="!agentPick"
               >
                 <button
                   v-for="(starter, i) in hasReportExamples && reportExamples
                     ? []
                     : onSite
                       ? fieldStarters
-                      : starters"
-                  v-show="!cloud || i !== 1"
+                      : currentStarters"
                   :key="starter.title"
+                  :class="{ personal: target === 'factor' && !onSite }"
                   :data-testid="'starter-' + i"
                   :title="
                     starter.server && !profile?.api
@@ -2067,37 +3335,46 @@ const production = computed(() => {
                   </button>
                 </template>
               </div>
-              <p v-if="latest || draft.length >= 3600" class="composer-hint">
+              <p
+                v-if="latest || draft.length >= 3600 || company.connected.value"
+                class="composer-hint"
+              >
                 <b v-if="draft.length >= 3600" class="count"
                   >{{ draft.length.toLocaleString() }} / 4,000자</b
-                ><span>{{
-                  onSite
-                    ? "업무 질문은 서한 리포트로 보내고, 현장 MCP 결과는 이 PC에만 표시합니다."
-                    : cloud
-                      ? "로컬 도구만 사용할 수 있습니다."
-                      : "이 창의 대화 목록은 앱을 닫으면 사라집니다."
+                >
+                <template
+                  v-if="
+                    !replying && target === 'factor' && company.connected.value
+                  "
+                >
+                  <button
+                    type="button"
+                    data-testid="company-shortcut"
+                    :disabled="harness.busy || company.busy.value"
+                    @click="openCompanyChat()"
+                  >
+                    {{ company.connected.value.name }}로 질문
+                  </button>
+                  <button
+                    v-if="harness.autoCompany"
+                    type="button"
+                    data-testid="company-auto-stop"
+                    @click="harness.stopCompanyRouting()"
+                  >
+                    사내 자료 자동 조회 끄기
+                  </button>
+                  <span v-else
+                    >사내 자료는 첫 조회 때 연결 대상을 확인합니다.</span
+                  >
+                </template>
+                <span v-else>{{
+                  replying
+                    ? "답변을 보내면 앞선 요청에 이어서 진행합니다."
+                    : sourceHint
                 }}</span>
               </p>
             </div>
           </section>
-          <dialog
-            ref="calculatorPrompt"
-            class="calc-prompt"
-            aria-label="생산 달성률 계산기"
-          >
-            <button
-              type="button"
-              class="icon close-calc"
-              aria-label="계산기 닫기"
-              @click="calculatorPrompt?.close()"
-            >
-              <X :size="18" />
-            </button>
-            <Calculator
-              :key="sessionEpoch + '-' + harness.generation"
-              @used="countUse('builtin')"
-            />
-          </dialog>
         </div>
         <div
           v-if="inSettings"
@@ -2119,14 +3396,34 @@ const production = computed(() => {
               <PanelLeft :size="15" />설정 메뉴
             </button>
           </header>
+          <FactorAccountRow
+            v-if="section === 'account'"
+            :email="account.email"
+            :generation="account.generation"
+            :provider="providerName(account.provider)"
+            :busy="
+              loggingOut ||
+              harness.busy ||
+              opening ||
+              ending ||
+              today.saving.value
+            "
+            @logout="logoutWithTasks"
+          />
+          <p v-if="logoutError" role="alert">{{ logoutError }}</p>
+          <SettingsContext
+            v-if="section === 'account'"
+            :work="work"
+            :busy="harness.busy || loggingOut"
+          />
           <SettingsAccount
+            :company-name="company.connected.value?.name"
+            :gateway="gateway.connected.value"
             v-if="section === 'account'"
             :profile="profile"
             :authenticated="harness.authenticated"
             :generation="harness.generation"
             :busy="harness.busy || opening || ending"
-            @login="signIn"
-            @logout="askEndSession"
             @general="openSettings('general')"
             @plugins="openSettings('plugins')"
             @manage="managePlugin"
@@ -2139,33 +3436,100 @@ const production = computed(() => {
             @update="updatePreferences"
             @reset="resetPreferences"
           />
+          <SettingsAgents
+            v-if="section === 'agents' && enabledAgents.length"
+            :generation="account.generation"
+            @chat="chatWithClaude"
+          />
+          <SettingsAdvice
+            v-if="section === 'advice' && cloud"
+            :generation="account.generation"
+          />
           <SessionUsage
             v-if="section === 'usage'"
             :usage="usage"
-            :field="onSite"
+            :field="fieldPC(profile)"
             :cloud="cloud"
             @chat="returnToChat"
           />
           <template v-if="view === 'mcp'">
+            <McpConnections
+              v-if="
+                mcpCommon ||
+                company.options.value.length ||
+                company.connected.value ||
+                (profile?.api && !cloud) ||
+                gateway.entry.value
+              "
+              :account="account"
+              :claude-enabled="enabledAgents.includes('claude')"
+              :claude-data="company.claude.value"
+              :reads-on="claudeReads"
+              @disable-reads="changeReads(false)"
+              :companies="company.options.value"
+              :connected="company.connected.value"
+              :last-read="company.lastRead.value"
+              :company-busy="company.busy.value"
+              :company-error="company.error.value"
+              :gateway="
+                gateway.entry.value
+                  ? {
+                      connected: gateway.connected.value,
+                      busy: gateway.busy.value,
+                      error: gateway.error.value,
+                    }
+                  : undefined
+              "
+              :report="
+                profile?.api && !cloud
+                  ? { connected: harness.authenticated }
+                  : undefined
+              "
+              :common="
+                mcpCommon
+                  ? {
+                      shared: today.shared.value,
+                      noKey: !profile?.policyKey,
+                      status: profile?.policyStatus,
+                    }
+                  : undefined
+              "
+              :reloading="loadingPolicy"
+              :locked="
+                loadingPolicy || mcpBusy || opening || ending || harness.busy
+              "
+              @register="company.register"
+              @cancel="company.cancel"
+              @disconnect="company.disconnect"
+              @chat="openCompanyChat()"
+              @gateway="gatewayAction"
+              @report="
+                $event === 'register' ? loginForPlugin() : askEndSession()
+              "
+              @reload="refresh"
+              @example="localExample"
+            />
             <McpPanel
-              v-if="profile"
+              v-if="!mcpCommon && profile"
               ref="pluginPanel"
+              :inert="loadingPolicy || gateway.busy.value || company.busy.value"
+              :gateway-connected="gateway.connected.value"
               :profile="profile"
               :seohan-setup="seohanSetup"
               :session-epoch="sessionEpoch"
               :generation="harness.generation"
               :authenticated="harness.authenticated"
-              @login="loginForPlugin"
+              @login="focusConnector"
               @seohan="openSeohanChat"
               @settings="openSettings('settings')"
               @reload="refresh"
               @busy="mcpBusy = $event"
               @used="countUse"
             />
-            <div v-else class="panel">
+            <div v-else-if="!profile" class="panel">
               <h2>연결 설정을 불러오지 못했습니다</h2>
               <p>
-                설정을 다시 불러오세요. 업무 대화의 로컬 계산은 계속 사용할 수
+                설정을 다시 불러오세요. 일반 대화와 로컬 계산은 계속 사용할 수
                 있습니다.
               </p>
               <button class="secondary" @click="refresh">다시 불러오기</button>
@@ -2179,7 +3543,10 @@ const production = computed(() => {
           >
             <div v-if="cloud" class="page-heading">
               <h2>업무 환경 연결</h2>
-              <p>로컬 계산과 직접 연결한 MCP 도구를 사용할 수 있습니다.</p>
+              <p>
+                FACTOR로 일반 대화와 일정 관리를 시작하세요. 기업 데이터는
+                승인된 MCP를 연결한 뒤 조회할 수 있습니다.
+              </p>
             </div>
             <section
               v-if="!cloud"
@@ -2213,12 +3580,12 @@ const production = computed(() => {
               <button v-if="!profile" class="secondary" @click="refresh">
                 설정 다시 불러오기
               </button>
-              <details v-if="onSite" class="field-how">
+              <details v-if="fieldPC(profile)" class="field-how">
                 <summary>서한 리포트와 현장 조회 사용법</summary>
                 <p>
-                  기존 사번으로 로그인하면 일반 업무 질문은 리포트와 같은 채팅
-                  서버에서 처리합니다. 이전 질문 3개는 한 번 승인해 작업일별로
-                  확인할 수 있습니다.
+                  플러그인에서 사번으로 서한 리포트를 연결하세요. 입력창에서
+                  서한 리포트를 선택한 질문은 기존 채팅 서버에서 처리합니다.
+                  이전 질문 3개는 한 번 승인해 작업일별로 확인할 수 있습니다.
                 </p>
                 <p>
                   현장 조회는 FACTOR Seohan Link를 열고 수집기에서 직접 잠금을
@@ -2246,10 +3613,22 @@ const production = computed(() => {
               </div>
               <p>
                 대화와 보고서 초안은 창을 닫으면 사라집니다. 지금 지우면
-                사용량도 초기화됩니다. 오늘 할 일과 서버에 저장된 이력은
-                유지됩니다.
+                사용량도 초기화됩니다. 오늘 할 일과 서버 이력은 유지됩니다. 따로
+                보관한 질문과 업무 기준은 계정 설정에서 관리할 수 있습니다.
               </p>
               <div class="row actions">
+                <button
+                  v-if="
+                    (work.data?.rules.length || work.data?.bookmarks.length) &&
+                    !confirmClear
+                  "
+                  type="button"
+                  class="secondary"
+                  data-testid="privacy-memory"
+                  @click="openSettings('account')"
+                >
+                  기억 관리
+                </button>
                 <button
                   v-if="!confirmClear"
                   class="secondary"
@@ -2317,15 +3696,80 @@ const production = computed(() => {
             v-else
             ref="todayPanel"
             :state="today"
-            :cloud="cloud"
-            :key="sessionEpoch + '-' + harness.authenticated"
-          />
+            :suggestions="quickTasks"
+          >
+            <template #sync>
+              <TaskSyncPanel
+                :key="account.generation"
+                :model="taskSync.model"
+                @action="taskSync.action"
+              />
+            </template>
+          </TodayTasks>
         </aside>
+        <div
+          v-if="pane"
+          class="pane-divider"
+          role="separator"
+          tabindex="0"
+          aria-orientation="vertical"
+          aria-controls="browser-pane"
+          aria-label="브라우저 너비 조절"
+          :aria-valuemin="paneRange.least"
+          :aria-valuemax="paneRange.most"
+          :aria-valuenow="panePosition"
+          :aria-valuetext="
+            panePosition === undefined
+              ? undefined
+              : '브라우저 너비 ' + panePosition + '%'
+          "
+          data-testid="pane-divider"
+          @pointerdown="dragPane"
+          @keydown="nudgePane"
+        ></div>
+        <BrowserPane
+          v-if="pane"
+          id="browser-pane"
+          :runs="skills.runs"
+          :mode="pane"
+          @close="closePane"
+          @size="(p, b) => Object.assign(paneSize, { pane: p, body: b })"
+        />
       </div>
     </main>
   </div>
 </template>
 <style scoped>
+.skill-count {
+  margin-left: auto;
+  color: #1952bd;
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 560px) {
+  .composer-bottom .work-trigger span {
+    display: none;
+  }
+}
+@container (max-width: 402px) {
+  .composer-bottom .work-trigger {
+    display: none;
+  }
+}
+.account-link {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+.account-link b {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-link svg,
+.account-link small {
+  flex-shrink: 0;
+}
 .scope-original summary {
   cursor: pointer;
   width: fit-content;
@@ -2338,5 +3782,67 @@ const production = computed(() => {
   padding-left: 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* An automation run among the recent conversations, with how it stands. */
+.recent-run small {
+  flex: none;
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 560;
+  color: #6a6d75;
+}
+.recent-run[data-state="running"] small,
+.recent-run[data-state="running"] svg {
+  color: #1d4fb0;
+}
+.recent-run:is(
+    [data-state="check"],
+    [data-state="interrupted"],
+    [data-state="approval"],
+    [data-state="asking"]
+  )
+  small {
+  color: #8d5100;
+}
+.recent-run[data-state="stopped"] small {
+  color: #9a2f21;
+}
+.recent-list .recent-fault {
+  color: #8d5100;
+  word-break: keep-all;
+}
+/* The docked browser: the page narrows to its left, the divider sets the
+   pane's width and the page keeps 360px at least. */
+.workspace-body.with-browser {
+  grid-template-columns:
+    minmax(0, 1fr) 7px
+    clamp(320px, var(--pane, 50%), calc(100% - 367px));
+}
+.pane-divider {
+  cursor: col-resize;
+  touch-action: none;
+  background: white;
+  border-right: 1px solid var(--panel-line);
+  outline: none;
+  transition: background-color 0.15s;
+}
+.pane-divider:hover,
+.pane-divider:active {
+  background: #e3e9f5;
+}
+.pane-divider:focus-visible {
+  background: #e3e9f5;
+  box-shadow: inset 0 0 0 2px #2156bd;
+}
+/* A reply of the user's own Claude Code: a plain mark, no vendor logo. */
+.answer-heading .account-mark {
+  flex: none;
+  color: #43464d;
+}
+.answer-heading .account-brand {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
 }
 </style>

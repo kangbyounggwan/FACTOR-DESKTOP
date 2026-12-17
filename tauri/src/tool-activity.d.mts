@@ -2,7 +2,7 @@ export type ActivityKind =
   "integration" | "command" | "read" | "write" | "tool";
 export type ActivityState =
   "observed" | "running" | "completed" | "failed" | "cancelled" | "uncertain";
-export type LocalOrigin = "builtin" | "mcp" | "field" | "claude";
+export type LocalOrigin = "builtin" | "mcp" | "field" | "claude" | "factor";
 export interface Activity {
   key: string;
   name: string;
@@ -34,6 +34,7 @@ export function addTrace(
   log: ActivityLog | undefined,
   event: ActivityEvent | undefined,
   now?: number,
+  origin?: LocalOrigin | "report",
 ): ActivityLog | undefined;
 export function startLocal(
   log: ActivityLog | undefined,
@@ -48,6 +49,7 @@ export function closeCalls(
   now?: number,
 ): ActivityLog | undefined;
 export function stateName(state: ActivityState): string;
+export function toolLabel(name: string): string | undefined;
 export function activityTitle(item: Activity): string;
 export function activitySource(item: Activity): string;
 export function summarize(log: ActivityLog): string;

@@ -630,6 +630,40 @@ test('clarification is shown once whether or not its text is echoed across frame
   }
 })
 
+test('a report clarification forwards editable fields without opaque ids or duplicate suggestions', async () => {
+  const f = desktop({
+    stream: async (_, opts) => {
+      opts.onEvent({type:'clarification',payload:{
+        message:'어느 쪽인가요?', examples:['첫째','직접 입력','/발주'],
+        ui_hints:{
+          reason:'entity_ambiguous', render_mode:'option_cards', user_value:'대상',
+          date_picker:true, unparsed_phrase:'최근',
+          option_cards:[
+            {label:'첫 번째',name:'첫째',plant_uid:'private-field'},
+            {label:'두 번째',name:'둘째',subtitle:'비교용',id:'private-id'},
+          ],
+        },
+      }})
+      return {outcome:'done'}
+    },
+  })
+  await flush()
+  f.send('factor:chat',{...detail,binding:f.binding()})
+  await untilTerminal(f.events)
+  const end = f.events.at(-1)
+  assert.equal(end.snapshot[0],'어느 쪽인가요?')
+  const view = JSON.parse(end.preview)
+  assert.deepEqual(view.choices,['직접 입력'])
+  assert.deepEqual(view.clarification,{
+    replace:'대상',date:'최근',options:[
+      {label:'첫 번째',value:'첫째',hint:''},
+      {label:'두 번째',value:'둘째',hint:'비교용'},
+    ],
+  })
+  assert.doesNotMatch(JSON.stringify(f.events),/private-field|private-id|plant_uid|발주/)
+  f.dispose()
+})
+
 test('report previews remain inert, bounded, and sealed with the verified turn', async () => {
   const f=desktop({
     stream:async (_, opts)=>{

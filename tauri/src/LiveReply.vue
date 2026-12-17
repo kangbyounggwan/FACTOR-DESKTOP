@@ -54,6 +54,7 @@ const waiting = computed(() => waitingForAnswer(props.turn));
 // conversation, receipt, prompt, export, report or first-answer timer.
 const opening = computed(() =>
   waiting.value &&
+  props.turn.source === "server" &&
   !props.turn.reattached &&
   timing.value.previousText === undefined
     ? replyOpening(props.turn.question)
@@ -84,6 +85,7 @@ function keepFocus() {
 const message = computed(() => {
   const t = timing.value;
   if (!waiting.value) return phases.text;
+  if (props.turn.source !== "server") return "답변 작성 중";
   if (t.detail) return t.detail;
   switch (t.stage) {
     case "prepare":

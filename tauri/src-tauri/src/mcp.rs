@@ -13,10 +13,10 @@ use std::{process::Stdio, time::Duration};
 use tokio::process::Command;
 use windows_sys::Win32::UI::{
     Controls::{
-        TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TDCBF_NO_BUTTON,
-        TDCBF_YES_BUTTON, TDE_FOOTER, TDF_ALLOW_DIALOG_CANCELLATION, TDF_CALLBACK_TIMER,
-        TDF_POSITION_RELATIVE_TO_WINDOW, TDM_CLICK_BUTTON, TDM_SET_ELEMENT_TEXT, TDN_TIMER,
-        TD_WARNING_ICON,
+        TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON,
+        TDCBF_NO_BUTTON, TDCBF_YES_BUTTON, TDE_FOOTER, TDF_ALLOW_DIALOG_CANCELLATION,
+        TDF_CALLBACK_TIMER, TDF_POSITION_RELATIVE_TO_WINDOW, TDM_CLICK_BUTTON,
+        TDM_SET_ELEMENT_TEXT, TDN_TIMER, TD_WARNING_ICON,
     },
     WindowsAndMessaging::{SendMessageW, IDNO, IDYES},
 };
@@ -79,13 +79,23 @@ fn confirmation_text(
 }
 
 const APPROVAL_TTL: Duration = Duration::from_secs(120);
+const DECLINED: &str = "실행을 취소했습니다.";
 static PROMPT_OPEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub struct Confirmation(Arc<Pending>);
+/// What a prompt says around its message, and who may take it back. An MCP
+/// approval keeps the Yes and No buttons.
+struct Wording<'a> {
+    title: &'a str,
+    heading: &'a str,
+    buttons: Option<[&'a str; 2]>,
+    halted: &'a (dyn Fn() -> bool + Sync),
+}
 struct Prompt<'a> {
     pending: &'a Pending,
     opened: std::time::Instant,
     shown: std::cell::Cell<u64>,
+    halted: &'a (dyn Fn() -> bool + Sync),
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -124,7 +134,7 @@ unsafe extern "system" fn on_dialog(
     }
     let prompt = unsafe { &*(data as *const Prompt<'_>) };
     let elapsed = prompt.opened.elapsed();
-    if approval_valid(prompt.pending, elapsed).is_err() {
+    if approval_valid(prompt.pending, elapsed).is_err() || (prompt.halted)() {
         // Only decline. An approval is accepted exclusively from the user's Yes button.
         unsafe {
             SendMessageW(hwnd, TDM_CLICK_BUTTON as u32, IDNO as usize, 0);
@@ -167,9 +177,99 @@ impl Confirmation {
         msg: String,
         executing: bool,
     ) -> Result<(), String> {
+        let heading = if executing {
+            "이 도구를 실행할까요?"
+        } else {
+            "이 서버에서 도구 목록을 가져올까요?"
+        };
+        let wording = Wording {
+            title: "FACTOR · MCP 실행 확인",
+            heading,
+            buttons: None,
+            halted: &|| false,
+        };
+        self.prompt(parent, msg, &wording)
+    }
+    /// The allow prompt of an automation run on a PC program: drawn and
+    /// checked like an MCP approval, under its own wording and outside the
+    /// MCP requests. `halted` turns true when the run is over before an
+    /// answer, which closes the prompt.
+    pub(crate) fn allow_run(
+        parent: isize,
+        name: &str,
+        program: &str,
+        steps: usize,
+        scheduled: bool,
+        halted: &(dyn Fn() -> bool + Sync),
+    ) -> Allow {
+        let (heading, msg) = run_wording(name, program, steps, scheduled);
+        let wording = Wording {
+            title: "FACTOR 자동화",
+            heading: &heading,
+            buttons: Some(["허용", "거부"]),
+            halted,
+        };
+        match Self(Arc::default()).prompt(parent, msg, &wording) {
+            Ok(()) => Allow::Yes,
+            Err(e) if e == DECLINED => Allow::No,
+            Err(_) => Allow::Unanswered,
+        }
+    }
+    /// The allow prompt before an item is shared with Claude Code or Codex,
+    /// drawn and checked like an MCP approval under its own wording.
+    pub(crate) fn allow_share(parent: isize, heading: &str, msg: String) -> Allow {
+        let wording = Wording {
+            title: "FACTOR · AI 공급자 계정",
+            heading,
+            buttons: Some(["허용", "거부"]),
+            halted: &|| false,
+        };
+        match Self(Arc::default()).prompt(parent, msg, &wording) {
+            Ok(()) => Allow::Yes,
+            Err(e) if e == DECLINED => Allow::No,
+            Err(_) => Allow::Unanswered,
+        }
+    }
+    /// Company registration is the native approval for subsequent signed
+    /// read-only questions. Unrelated MCP servers keep their own prompts.
+    pub(crate) fn allow_company(&self, parent: isize, msg: String) -> Result<(), String> {
+        self.prompt(
+            parent,
+            msg,
+            &Wording {
+                title: "FACTOR · 기업 MCP 연결",
+                heading: "연결 중 회사 자료 조회를 허용할까요?",
+                buttons: Some(["연결 중 허용", "취소"]),
+                halted: &|| false,
+            },
+        )
+    }
+    /// Bind the initial Claude data permission to the first live read.
+    pub(crate) fn allow_data(
+        &self,
+        parent: isize,
+        msg: String,
+        halted: &(dyn Fn() -> bool + Sync),
+    ) -> Allow {
+        let wording = Wording {
+            title: "FACTOR · Claude 데이터 조회",
+            heading: "이 연결에서 Claude의 회사 데이터 조회를 허용할까요?",
+            buttons: Some(["연결 중 허용", "거부"]),
+            halted,
+        };
+        match self.prompt(parent, msg, &wording) {
+            Ok(()) => Allow::Yes,
+            Err(e) if e == DECLINED => Allow::No,
+            Err(_) => Allow::Unanswered,
+        }
+    }
+    fn prompt(&self, parent: isize, msg: String, wording: &Wording<'_>) -> Result<(), String> {
+        // The heading is FACTOR's own and short: the whole allowance is the
+        // message's, as `confirmation_text` counts it.
         if msg.encode_utf16().count() > CONFIRM_LIMIT
             || msg
                 .chars()
+                .chain(wording.heading.chars())
                 .any(|c| crate::policy::hidden(c) || (c.is_control() && c != '\n'))
         {
             return Err("승인 창에 표시할 수 없는 요청입니다.".into());
@@ -196,7 +296,7 @@ impl Confirmation {
                     if hr < 0 {
                         return Err("Windows 승인 환경을 준비하지 못해 실행하지 않았습니다.".into());
                     }
-                    let result = self.show(parent, &msg, executing);
+                    let result = self.show(parent, &msg, wording);
                     unsafe {
                         CoUninitialize();
                     }
@@ -208,28 +308,40 @@ impl Confirmation {
         })
     }
 
-    fn show(&self, parent: isize, message: &str, executing: bool) -> Result<(), String> {
+    fn show(&self, parent: isize, message: &str, wording: &Wording<'_>) -> Result<(), String> {
         approval_valid(&self.0, Duration::ZERO)?;
         let prompt = Prompt {
             pending: &self.0,
             opened: std::time::Instant::now(),
             shown: std::cell::Cell::new(APPROVAL_TTL.as_secs()),
+            halted: wording.halted,
         };
-        let title = wide("FACTOR · MCP 실행 확인");
-        let heading = wide(if executing {
-            "이 도구를 실행할까요?"
-        } else {
-            "이 서버에서 도구 목록을 가져올까요?"
-        });
+        let title = wide(wording.title);
+        let heading = wide(wording.heading);
         let text = wide(message);
         let footer = remaining(APPROVAL_TTL.as_secs());
+        // Captions of its own take the ids of Yes and No, so the timer and
+        // the answer below read both kinds of prompt alike.
+        let captions = wording.buttons.map(|names| names.map(wide));
+        let buttons = captions.as_ref().map(|[yes, no]| {
+            [(IDYES, yes), (IDNO, no)].map(|(id, caption)| TASKDIALOG_BUTTON {
+                nButtonID: id,
+                pszButtonText: caption.as_ptr(),
+            })
+        });
         let config = TASKDIALOGCONFIG {
             cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
             hwndParent: parent as _,
             dwFlags: TDF_ALLOW_DIALOG_CANCELLATION
                 | TDF_POSITION_RELATIVE_TO_WINDOW
                 | TDF_CALLBACK_TIMER,
-            dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
+            dwCommonButtons: if buttons.is_some() {
+                0
+            } else {
+                TDCBF_YES_BUTTON | TDCBF_NO_BUTTON
+            },
+            cButtons: buttons.as_ref().map_or(0, |b| b.len() as u32),
+            pButtons: buttons.as_ref().map_or(std::ptr::null(), |b| b.as_ptr()),
             nDefaultButton: IDNO,
             pszWindowTitle: title.as_ptr(),
             Anonymous1: TASKDIALOGCONFIG_0 {
@@ -258,10 +370,25 @@ impl Confirmation {
             return Err("Windows 승인 창을 표시하지 못해 실행하지 않았습니다.".into());
         }
         if answer != IDYES {
-            return Err("실행을 취소했습니다.".into());
+            return Err(DECLINED.into());
         }
         Ok(())
     }
+}
+/// How the allow prompt of an automation run ended. A prompt that could not
+/// be shown, or that closed by itself, was not answered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Allow {
+    Yes,
+    No,
+    Unanswered,
+}
+fn run_wording(name: &str, program: &str, steps: usize, scheduled: bool) -> (String, String) {
+    let start = if scheduled { "일정 실행\n" } else { "" };
+    (
+        format!("‘{name}’ 자동화 실행 허용"),
+        format!("{start}대상: {program}\n단계 {steps}개 · 버튼 · 링크 · 메뉴를 대신 누름"),
+    )
 }
 
 /// A JSON-RPC error is the server's definite answer. Only a missing answer is ambiguous.
@@ -299,8 +426,19 @@ fn list_error(e: rmcp::ServiceError) -> String {
 fn process(server: Server) -> Result<TokioChildProcess, String> {
     let mut cmd = match server {
         Server::Builtin => {
-            let mut c =
-                Command::new(std::env::current_exe().map_err(|_| "설치 위치를 찾지 못했습니다.")?);
+            let exe = std::env::current_exe().map_err(|_| "설치 위치를 찾지 못했습니다.")?;
+            // libtest owns the command-line parser in the WebView fixture.
+            // Run the companion built from the same sources for real stdio MCP.
+            #[cfg(test)]
+            let exe = if crate::factor_auth::TEST_PORT.get().is_some() {
+                std::path::PathBuf::from(
+                    std::env::var_os("FACTOR_TEST_BUILTIN_EXE")
+                        .ok_or("Missing test application")?,
+                )
+            } else {
+                exe
+            };
+            let mut c = Command::new(exe);
             c.arg("--production-mcp");
             c
         }
@@ -356,24 +494,65 @@ pub fn https_client() -> Result<reqwest::Client, String> {
         .build()
         .map_err(|_| "HTTPS 구성 오류".into())
 }
+/// Only the native company code supplies this guard, never the renderer.
+/// Revalidate immediately before tools/call, after the network round trips
+/// for initialization and discovery.
+pub(crate) struct CompanyRead<'a> {
+    pub thread: Option<String>,
+    pub require_read_only: bool,
+    pub validate: &'a (dyn Fn() -> Result<(), String> + Sync),
+}
+impl CompanyRead<'_> {
+    pub(crate) fn check(&self, tool: &rmcp::model::Tool) -> Result<(), String> {
+        let hints = tool.annotations.as_ref();
+        let read_only = hints.and_then(|a| a.read_only_hint);
+        if hints.and_then(|a| a.destructive_hint) == Some(true)
+            || read_only == Some(false)
+            || (self.require_read_only && read_only != Some(true))
+        {
+            return Err("기업 MCP 읽기 전용 권한을 확인할 수 없습니다.".into());
+        }
+        (self.validate)()
+    }
+}
+enum Transport<'a> {
+    Seohan(reqwest::Client, &'a (dyn Fn() -> Result<(), String> + Sync)),
+    Company(reqwest::Client, CompanyRead<'a>),
+}
+
+// Per-call transport metadata, never a model argument or a user identity.
+// Only the signed Report connection can receive a thread handle.
+fn tool_params(c: Call, report_thread: Option<String>) -> CallToolRequestParams {
+    let mut params = CallToolRequestParams::new(c.name).with_arguments(c.arguments);
+    if let Some(id) = report_thread {
+        params.meta = Some(
+            Map::from_iter([("factor.io.kr/conversation".to_owned(), Value::String(id))]).into(),
+        );
+    }
+    params
+}
 async fn execute(
     server: Server,
     call: Option<Call>,
     token: Option<String>,
     state: &Pending,
     started: impl FnOnce(),
-    seohan: Option<reqwest::Client>,
+    transport: Option<Transport<'_>>,
     deadline_secs: u64,
 ) -> Result<Value, String> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(deadline_secs);
-    let require_seohan = seohan.is_some();
+    let (client, company, seohan) = match transport {
+        Some(Transport::Company(client, guard)) => (Some(client), Some(guard), None),
+        Some(Transport::Seohan(client, check)) => (Some(client), None, Some(check)),
+        None => (None, None, None),
+    };
     let session = guarded(state, deadline, async {
         // A cancellation during the native prompt must win before progress
         // is reported, just as it does before the transport is opened.
         started();
         match server {
             Server::Http { url } => {
-                let client = match seohan {
+                let client = match client {
                     Some(client) => client,
                     None => https_client()?,
                 };
@@ -399,18 +578,25 @@ async fn execute(
             if let Some(expected) = &c.schema_hash {
                 crate::agent_schema::check(&tool.input_schema, &c.arguments, expected)?;
             }
-            if require_seohan {
+            if let Some(recheck) = seohan {
                 crate::seohan::check_contract(&c.name, &json!(tool))?;
+                recheck()?;
             }
+            let report_thread = if let Some(guard) = company {
+                guard.check(tool)?;
+                guard.thread
+            } else {
+                None
+            };
             if state.cancelled.load(Ordering::SeqCst) {
                 return Err("MCP_CANCELLED: 도구 호출 전에 취소했습니다.".into());
             }
             state.sent.store(true, Ordering::SeqCst);
             let res = session
-                .call_tool(CallToolRequestParams::new(c.name).with_arguments(c.arguments))
+                .call_tool(tool_params(c, report_thread))
                 .await
                 .map_err(|err| match err {
-                    rmcp::ServiceError::McpError(_) if require_seohan => {
+                    rmcp::ServiceError::McpError(_) if seohan.is_some() => {
                         "서한 MCP가 조회를 거부했습니다. 조회 범위와 사용 권한을 확인하세요.".into()
                     }
                     err => call_error(err),
@@ -552,6 +738,49 @@ impl Request {
     ) -> Result<Value, String> {
         execute(server, call, token, &self.state, started, None, 25).await
     }
+    pub(crate) async fn company(
+        &self,
+        client: reqwest::Client,
+        server: Server,
+        bearer: String,
+        call: Option<Call>,
+        started: impl FnOnce(),
+    ) -> Result<Value, String> {
+        self.company_in_thread(
+            client,
+            server,
+            bearer,
+            call,
+            CompanyRead {
+                thread: None,
+                require_read_only: true,
+                validate: &|| Ok(()),
+            },
+            started,
+        )
+        .await
+    }
+    pub(crate) async fn company_in_thread(
+        &self,
+        client: reqwest::Client,
+        server: Server,
+        bearer: String,
+        call: Option<Call>,
+        guard: CompanyRead<'_>,
+        started: impl FnOnce(),
+    ) -> Result<Value, String> {
+        let deadline = if call.is_some() { 120 } else { 20 };
+        execute(
+            server,
+            call,
+            Some(bearer),
+            &self.state,
+            started,
+            Some(Transport::Company(client, guard)),
+            deadline,
+        )
+        .await
+    }
     pub(crate) async fn run_field(
         self,
         server: Server,
@@ -577,12 +806,47 @@ impl Request {
         )
         .await
     }
+    // Registration proves that the signed server accepts this account and
+    // offers the approved read schemas. It must never run a business tool.
+    pub(crate) async fn verify_seohan(
+        &self,
+        client: reqwest::Client,
+        server: Server,
+        bearer: String,
+        approved: &[String],
+    ) -> Result<(), String> {
+        let reply = execute(
+            server,
+            None,
+            Some(bearer),
+            &self.state,
+            || {},
+            Some(Transport::Seohan(client, &|| Ok(()))),
+            18,
+        )
+        .await?;
+        let missing = "승인된 지표 도구 목록을 확인하지 못했습니다.";
+        let tools = reply["tools"].as_array().ok_or(missing)?;
+        if approved.is_empty() {
+            return Err(missing.into());
+        }
+        for name in approved {
+            let mut entries = tools.iter().filter(|tool| tool["name"] == name.as_str());
+            let tool = entries.next().ok_or(missing)?;
+            if entries.next().is_some() {
+                return Err(missing.into());
+            }
+            crate::seohan::check_contract(name, tool)?;
+        }
+        Ok(())
+    }
     pub async fn run_seohan(
         self,
         client: reqwest::Client,
         server: Server,
         call: Call,
         bearer: String,
+        validate: &(dyn Fn() -> Result<(), String> + Sync),
         started: impl FnOnce(),
     ) -> Result<Value, String> {
         let reply = execute(
@@ -591,7 +855,7 @@ impl Request {
             Some(bearer),
             &self.state,
             started,
-            Some(client),
+            Some(Transport::Seohan(client, validate)),
             25,
         )
         .await?;
@@ -802,6 +1066,18 @@ mod tests {
         })
     }
     #[test]
+    fn conversation_is_transport_metadata_only() {
+        let id = "6bf7106e-cc76-4780-926b-7c280753d08c";
+        let args = json!({"question":"전부 조회해줘"});
+        let plain = json!(tool_params(call(args.clone()).unwrap(), None));
+        assert!(plain.get("_meta").is_none());
+        let threaded = json!(tool_params(call(args.clone()).unwrap(), Some(id.into())));
+        assert_eq!(threaded["arguments"], args);
+        assert_eq!(threaded["_meta"], json!({"factor.io.kr/conversation":id}));
+        assert!(crate::factor_chat::valid_id(id));
+        assert!(!crate::factor_chat::valid_id("not-a-conversation"));
+    }
+    #[test]
     fn confirmation_shows_exact_call_token_use_and_refuses_what_it_cannot_show() {
         let http = Server::Http {
             url: "https://example.org/mcp".into(),
@@ -837,6 +1113,43 @@ mod tests {
         assert!(long.contains("한도 3500자") && !long.contains("취소"));
         assert!(confirmation_text(&http, &call(json!({"a":"가".repeat(3000)})), false).is_ok());
     }
+    #[test]
+    fn an_automation_prompt_names_the_run_and_is_not_shown_when_it_cannot_be() {
+        assert_eq!(
+            run_wording("재고 조회", "사내 ERP", 12, false),
+            (
+                "‘재고 조회’ 자동화 실행 허용".to_string(),
+                "대상: 사내 ERP\n단계 12개 · 버튼 · 링크 · 메뉴를 대신 누름".to_string()
+            )
+        );
+        let scheduled = run_wording("재고 조회", "사내 ERP", 1, true).1;
+        assert!(scheduled.starts_with("일정 실행\n대상: 사내 ERP\n단계 1개"));
+        // Without an owner window, or with a name that hides a character,
+        // nothing is drawn and nothing is allowed.
+        let never = || false;
+        for (parent, name) in [
+            (0, "재고 조회"),
+            (1, "재고\u{202e}조회"),
+            (1, "재고\u{7}조회"),
+        ] {
+            let allow = Confirmation::allow_run(parent, name, "사내 ERP", 1, false, &never);
+            assert_eq!(allow, Allow::Unanswered, "{parent}");
+        }
+        let long = "가".repeat(CONFIRM_LIMIT);
+        let allow = Confirmation::allow_run(1, "재고 조회", &long, 1, false, &never);
+        assert_eq!(allow, Allow::Unanswered);
+    }
+
+    #[test]
+    fn an_approval_shows_a_message_of_the_whole_limit_beside_its_heading() {
+        let refused = "승인 창에 표시할 수 없는 요청입니다.";
+        let shown = |msg: String| Confirmation(Arc::default()).show_consent(0, msg, true);
+        // Without an owner window nothing is drawn, but the message passed.
+        let whole = shown("가".repeat(CONFIRM_LIMIT)).unwrap_err();
+        assert_ne!(whole, refused);
+        assert_eq!(shown("가".repeat(CONFIRM_LIMIT + 1)).unwrap_err(), refused);
+    }
+
     #[test]
     fn largest_signed_program_still_leaves_room_for_a_call() {
         let args = vec!["x".repeat(crate::policy::DISPLAY_LIMIT - 20)];

@@ -36,6 +36,33 @@ function table(overrides = {}) {
 const chart = (kind, data, rest = {}) =>
   projectCard({ ref: 2, type: "chart", kind, data, ...rest });
 
+test("a repeated plant group is not its own best and worst line", () => {
+  const from = (dimension) =>
+    insight([
+      table({
+        title: "월 가동률",
+        headers: ["그룹", dimension, "가동률"],
+        rows: [
+          ["가군", "A", "80%"],
+          ["가군", "B", "10%"],
+        ],
+        count: 2,
+      }),
+    ]);
+  assert.deepEqual(
+    from("라인명")
+      .metrics.slice(0, 2)
+      .map((x) => x.detail),
+    ["가군 · A", "가군 · B"],
+  );
+  assert.deepEqual(
+    from("사번")
+      .metrics.slice(0, 2)
+      .map((x) => x.detail),
+    ["가군 · 1행", "가군 · 2행"],
+  );
+});
+
 const {
   workdayEvidence: review,
   displayChart,
@@ -49,6 +76,38 @@ const answer = (question, text, tools, blocks = []) => ({
   answer: text,
   activity: { items: tools.map((name) => ({ origin: "report", name })) },
   preview: { blocks, choices: [] },
+});
+
+test("An unmarked report comparison leads with its actual answer, including in copy and draft", () => {
+  const sample = table({
+    comparison: true,
+    title: "출하 단위 경비",
+    headers: ["항목", "10월", "단위"],
+    rows: [
+      ["운반비 · 계획", "100", "원/EA"],
+      ["운반비 · 실적", "94", "원/EA"],
+    ],
+    count: 2,
+  });
+  const raw = JSON.stringify({
+    choices: [],
+    tables: [sample],
+    cards: [],
+    noData: false,
+    omitted: false,
+  });
+  const answer = "운반비는 계획보다 6원 낮습니다.";
+  const shown = parsePreview(raw, answer);
+  assert.equal(shown.blocks[0], answer);
+  assert.equal(shown.blocks[1].comparison, true);
+  assert.ok(shown.plain.startsWith(answer));
+  const detail = describeAnswer(shown);
+  assert.equal(detail.summary, "");
+  assert.ok(detail.evidence.length);
+  const placed = parsePreview(raw, "[[카드 1]] " + answer);
+  assert.equal(placed.blocks[1], answer);
+  assert.ok(describeAnswer(parsePreview(raw, "")).summary);
+  assert.ok(describeAnswer({ ...shown, noData: true }).cautions.length);
 });
 
 test("A daily count, a monthly count and an all-time rollup are not peers", () => {

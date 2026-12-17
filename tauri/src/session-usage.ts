@@ -2,18 +2,29 @@
 import type { ChatTiming } from "./chat-timing";
 
 export const usageLabels = {
+  factor: "FACTOR 일반 대화",
   report: "리포트 업무 대화",
   field: "서한 현장 조회",
   mcp: "연결한 MCP 도구",
   account: "플러그인 계정 조회",
   builtin: "내장 계산기",
+  schedule: "오늘 할 일 추가",
   claude: "Claude 직접 요청",
 } as const;
 export type UsageKind = keyof typeof usageLabels;
 export type CountUse = (kind: UsageKind, timing?: ChatTiming) => void;
 export function emptyUsage() {
   return {
-    counts: { report: 0, field: 0, mcp: 0, account: 0, builtin: 0, claude: 0 },
+    counts: {
+      factor: 0,
+      report: 0,
+      field: 0,
+      mcp: 0,
+      account: 0,
+      builtin: 0,
+      schedule: 0,
+      claude: 0,
+    },
     first: { n: 0, total: 0 },
     complete: { n: 0, total: 0 },
   };

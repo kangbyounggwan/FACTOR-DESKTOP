@@ -89,8 +89,8 @@ function storage() {
       if (!update) return structuredClone(current);
       assert.equal(update.revision, current.revision);
       assert(
-        update.items.every((row) => row.daily),
-        "one-off leaked to disk",
+        update.items.every((row) => row.daily || row.dated || !!row.time),
+        "unscheduled note leaked to disk",
       );
       log.push({ scope, ...structuredClone(update) });
       const saved = {
@@ -244,6 +244,50 @@ test("upcoming minute and second-precise snooze are rearmed on the foreground cl
   assert.equal(timer, undefined);
   finish();
 });
+test("recorded one-offs have one silent write, keep the actual date and survive reopening today", async () => {
+  const io = storage();
+  const now = new Date(2026, 11, 16, 18, 58, 42);
+  const f = fixture(now, io);
+  await settle();
+  const t = f.todo;
+  const date = "2026-12-16";
+  assert.equal(t.add("생산팀회의", "10:00", false, date, true), "");
+  await settle();
+  assert.equal(io.log.length, 1);
+  assert.equal(io.log[0].items[0].completedOn, date);
+  assert.equal(t.alerts.value.length, 0);
+  assert.equal(t.pending.value.length, 0);
+  assert.equal(t.completed.value.length, 1);
+  const id = t.items.value[0].id;
+  t.toggle(id);
+  assert.equal(t.alerts.value.length, 0);
+  t.toggle(id);
+  assert.equal(t.add("인계", "", false, "2026-12-15", true), "");
+  assert.equal(t.when(t.items.value[0]), "12/15");
+  assert.equal(t.add("회의", "21:00", false, date), "");
+  const evening = t.items.value[0];
+  assert.equal(t.when(evening), "2시간 2분 남음");
+  f.advance(new Date(2026, 11, 16, 20, 58));
+  assert.equal(t.when(evening), "2분 남음");
+  assert.equal(t.rename(evening.id, "회의", "18:00"), "");
+  assert.equal(t.completed.value.length, 3);
+  assert.equal(t.rename(evening.id, "회의", "21:00"), "");
+  assert.equal(t.completed.value.length, 2);
+  assert.equal(io.flashes, 0);
+  await settle();
+  f.finish();
+  const other = fixture(now, io);
+  await settle();
+  assert.equal(other.todo.completed.value.length, 2);
+  assert.equal(other.todo.alerts.value.length, 0);
+  assert.equal(other.todo.pending.value[0].time, "21:00");
+  other.advance(new Date(2026, 11, 16, 21, 0));
+  assert.equal(other.todo.alerts.value.length, 1);
+  assert.equal(io.flashes, 1);
+  other.advance(new Date(2026, 11, 17, 0, 0));
+  assert.equal(other.todo.completed.value.length, 0);
+  other.finish();
+});
 test("a stale writer cannot overwrite a second window, and retry keeps the local one-offs", async () => {
   const io = storage();
   const store = io.store;
@@ -265,11 +309,12 @@ test("a stale writer cannot overwrite a second window, and retry keeps the local
   assert.equal(io.log.length, 0);
   finish();
 });
-test("one-offs, including missed alarms, never reach the store or repeat on the next day", async () => {
+test("one-off alarms survive restarts without repeating, plain notes and drafts never enter the store", async () => {
   const io = storage();
   const { todo, advance, finish } = fixture(new Date(2027, 0, 1, 10, 15), io);
   await settle();
   todo.draft.value = "작성 중인 질문";
+  todo.add("일반 메모");
   todo.add("한 번만", "10:00");
   const once = todo.alerts.value[0];
   todo.dismiss(once.id);
@@ -281,20 +326,30 @@ test("one-offs, including missed alarms, never reach the store or repeat on the 
     [late.id],
   );
   todo.toggle(late.id);
-  assert.equal(io.log.length, 0);
+  await settle();
+  assert.ok(io.log.length);
   todo.add("매일 반복", "16:00", true);
   await settle();
   assert.deepEqual(
-    io.log[0].items.map((t) => t.title),
-    ["매일 반복"],
+    io.log.at(-1).items.map((t) => t.title),
+    ["매일 반복", "오후", "한 번만"],
   );
-  assert.doesNotMatch(JSON.stringify(io.log), /한 번만|오후|작성 중인 질문/);
+  assert.doesNotMatch(JSON.stringify(io.log), /일반 메모|작성 중인 질문/);
   const daily = todo.items.value[0];
-  todo.rename(daily.id, "일회성으로 변경", "18:00", false);
+  todo.rename(daily.id, "일회성으로 변경", "", false);
   await settle();
-  assert.deepEqual(io.log.at(-1).items, []);
-  todo.remove(daily.id);
-  assert.equal(io.log.length, 2);
+  assert.deepEqual(
+    io.log.at(-1).items.map((t) => t.title),
+    ["오후", "한 번만"],
+  );
+  const next = fixture(new Date(2027, 0, 3, 15), io);
+  await settle();
+  assert.deepEqual(
+    next.todo.pending.value.map((t) => t.title),
+    ["한 번만"],
+  );
+  assert.equal(next.todo.alerts.value.length, 0);
+  next.finish();
   finish();
 });
 test("daily completion, edit, deletion, scope separation and late events on unmount", async () => {
@@ -453,4 +508,42 @@ test("full list refuses the next task without evicting work and still allows edi
   todo.remove(first.id);
   assert.equal(todo.add("추가 작업"), "");
   finish();
+});
+test("scheduled one-offs remain upcoming, deduplicate by date and can be rescheduled without losing the due date", async () => {
+  const io = storage();
+  const start = new Date(2027, 0, 1, 10);
+  const f = fixture(start, io);
+  await settle();
+  const t = f.todo;
+  assert.match(t.add("잘못된 날짜", "", false, "2027-02-29"), /날짜/);
+  assert.match(t.add("이전 날짜", "11:00", false, "2026-12-31"), /날짜/);
+  assert.equal(t.add("내일 준비", "", false, "2027-01-02"), "");
+  const note = t.items.value[0];
+  assert.equal(t.when(note), "내일");
+  t.toggle(note.id);
+  assert.equal(note.completedOn, "");
+  assert.equal(t.add("회의", "09:00", false, "2027-01-02"), "");
+  const meeting = t.items.value[0];
+  assert.match(t.add("회의", "09:00", false, "2027-01-02"), /이미/);
+  assert.equal(t.add("회의", "09:00", false, "2027-01-03"), "");
+  assert.match(t.add("회의", "09:00", true), /이미/);
+  assert.equal(t.rename(meeting.id, "출하 회의", "08:00"), "");
+  assert.equal(meeting.firstOn, "2027-01-02");
+  assert.equal(t.alerts.value.length, 0);
+  await settle();
+  f.finish();
+  const reopened = fixture(new Date(2027, 0, 2, 8), io);
+  await settle();
+  assert.equal(reopened.todo.alerts.value[0].id, meeting.id);
+  assert.equal(reopened.todo.items.value.length, 3);
+  reopened.todo.toggle(meeting.id);
+  await settle();
+  reopened.advance(new Date(2027, 0, 3, 10));
+  await settle();
+  assert.deepEqual(
+    reopened.todo.alerts.value.map((t) => t.title),
+    ["회의"],
+  );
+  assert.ok(!io.log.at(-1).items.some((t) => t.id === meeting.id));
+  reopened.finish();
 });

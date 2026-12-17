@@ -316,7 +316,6 @@ export async function verifyIssues({ shell, report, received, sent, shot }) {
     "src",
     /^blob:/,
   );
-  await expect(id("issue-photo").last()).toContainText("다시 시도");
   assert.equal(received.length, 1);
   assert.equal(sent.length, 1);
   const graph = id("graph-preview");
@@ -326,6 +325,8 @@ export async function verifyIssues({ shell, report, received, sent, shot }) {
   await expect(id("graph-issue").first()).toBeInViewport();
   await shell.setViewportSize({ width: 1440, height: 1190 });
   await expect(graph).not.toContainText("누락");
+  await id("issue-photo").last().scrollIntoViewIfNeeded();
+  await expect(id("issue-photo").last()).toContainText("다시 시도");
   assert.equal(
     await graph.evaluate(
       (e) =>

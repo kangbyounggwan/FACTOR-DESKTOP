@@ -36,7 +36,13 @@ export interface ChatTiming {
   >;
 }
 export function liveServerReply(t: Turn) {
-  return t.source === "server" && t.phase === "streaming" && !!t.timing;
+  return (
+    (t.source === "server" ||
+      t.source === "factor" ||
+      t.source === "account") &&
+    t.phase === "streaming" &&
+    !!t.timing
+  );
 }
 
 // Only project the readable text. Keep the original stream intact so card

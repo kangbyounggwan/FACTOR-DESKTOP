@@ -6,6 +6,12 @@ import * as vue from "vue";
 import * as businessCopy from "../src/business-copy.mjs";
 import * as legacySchema from "../src/legacy-schema.mjs";
 import * as activity from "../src/tool-activity.mjs";
+import * as conversationTitle from "../src/conversation-title.mjs";
+import * as langgraph from "@langchain/langgraph/web";
+
+const turnGraph = moduleFor("turn-graph", {
+  "@langchain/langgraph/web": langgraph,
+});
 
 // Transpile the real frontend modules, injecting the IPC boundary and a deterministic clock.
 // Each test has a new Vue effect scope, no native window, credentials, or external requests.
@@ -30,6 +36,7 @@ function moduleFor(file, deps = {}, timers = {}) {
   )(
     (id) => {
       if (id === "./business-copy.mjs") return businessCopy;
+      if (id === "./chat-safety") return moduleFor("chat-safety");
       if (!(id in deps)) throw Error("Unexpected import " + id);
       return deps[id];
     },
@@ -549,6 +556,167 @@ const ppm = {
     },
   ],
 };
+test("Enterprise metric previews and local draft snapshots use checked data, never a remote chart", () => {
+  const entry = seohan.seohanEntry(pilot);
+  const query = seohan.directPlan(monthQuestion, entry);
+  const copy = moduleFor("report-drafts", { vue });
+  const { parsePreview } = moduleFor("graph-preview", {
+    "./legacy-schema.mjs": legacySchema,
+  });
+  const malicious = { bars: { label: "not a metric" } };
+  const { preview, text } = seohan.renderRead(query, {
+    structuredContent: { ...ppm, verifiedMetrics: malicious },
+  });
+  assert.equal(preview.plain, text);
+  assert.deepEqual(preview.verifiedMetrics.bars.names, ["2025-11", "2025-10"]);
+  assert.deepEqual(preview.verifiedMetrics.bars.series[0], {
+    label: "공정불량",
+    values: [800, 500],
+    texts: ["800 PPM", "500 PPM"],
+  });
+  assert.deepEqual(preview.blocks[1].rows[0], [
+    "2025-11",
+    "800",
+    "마감",
+    "2025-12-01 00:00",
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify(preview),
+    /not a metric|result_id|rrrrrrrrrr|scope_ref|10,000/,
+  );
+  const turn = {
+    id: "test",
+    source: "mcp",
+    enterprise: "gateway",
+    question: monthQuestion,
+    answer: text,
+    phase: "done",
+    preview,
+  };
+  const section = copy.sectionFor(turn);
+  assert.equal(section.enterprise, "gateway");
+  assert.equal(section.body, text);
+  assert.deepEqual(section.bars, preview.verifiedMetrics.bars);
+  assert.deepEqual(section.visuals[0].rows, preview.blocks[1].rows);
+  preview.verifiedMetrics.bars.series[0].values[0] = 42;
+  preview.blocks[1].rows[0][1] = "42";
+  assert.equal(section.bars.series[0].values[0], 800);
+  assert.equal(section.visuals[0].rows[0][1], "800");
+  const remote = parsePreview(
+    JSON.stringify({
+      choices: [],
+      tables: [],
+      omitted: false,
+      noData: false,
+      verifiedMetrics: malicious,
+    }),
+    "시험",
+  );
+  assert.ok(remote);
+  assert.equal(remote.verifiedMetrics, undefined);
+});
+
+test("Monthly chart declines missing, provisional, zero-input and high-precision comparisons", () => {
+  const entry = seohan.seohanEntry(pilot);
+  const plan = seohan.directPlan(monthQuestion, entry);
+  for (const [variant, expected] of [
+    [{ status: "empty", value: null }, "—"],
+    [{ status: "unavailable", value: null }, "—"],
+    [{ status: "partial", value: 800 }, "800"],
+    [
+      {
+        status: "closed",
+        value: null,
+        counts: { input_qty: 0, defect_qty: 0 },
+      },
+      "산출 불가",
+    ],
+  ]) {
+    const data = {
+      ...ppm,
+      status: "comparison_unavailable",
+      delta: undefined,
+      value: variant.value,
+      evidence: [{ ...ppm.evidence[0], ...variant }, ppm.evidence[1]],
+    };
+    const { preview } = seohan.renderRead(plan, { structuredContent: data });
+    assert.equal(preview.verifiedMetrics.bars, undefined);
+    assert.equal(preview.blocks[1].rows[0][1], expected);
+    assert.match(preview.blocks[0], /비교할 수 없습니다/);
+  }
+  const sales = seohan.directPlan(
+    "서한 MCP A 2025-11 출하 실적 2025-10 비교",
+    entry,
+  );
+  const value = "12345678901234567890.123456";
+  const previous = "12345678901234567890.123455";
+  const { preview } = seohan.renderRead(sales, {
+    structuredContent: {
+      ...ppm,
+      metric: "shipment_amount",
+      unit: "백만원",
+      value,
+      previous,
+      delta: "0.000001",
+      evidence: [
+        { ...ppm.evidence[0], value },
+        { ...ppm.evidence[1], value: previous },
+      ],
+    },
+  });
+  assert.equal(preview.verifiedMetrics.bars, undefined);
+  assert.equal(
+    preview.blocks[1].rows[0][1],
+    "12,345,678,901,234,567,890.123456",
+  );
+  assert.match(preview.blocks[0], /[+]0\.000001 백만원/);
+});
+
+test("Large approved metric catalog keeps all rows in copies and cannot export a partial table", () => {
+  const entry = seohan.seohanEntry(pilot);
+  const plan = seohan.directPlan("서한 MCP 지표 목록", entry);
+  const available = Array.from({ length: 121 }, (_, i) => ({
+    ...args,
+    unit: "PPM",
+    as_of: at,
+    status: "closed",
+    scope_ref: "Line" + i,
+  }));
+  const { text, preview } = seohan.renderRead(plan, {
+    structuredContent: { available },
+  });
+  assert.equal(preview.blocks[1].rows.length, 120);
+  assert.equal(preview.blocks[1].partial, true);
+  assert.equal(preview.blocks[1].count, 121);
+  assert.match(preview.plain, /Line120/);
+  const doc = moduleFor("report-drafts", { vue }).sectionFor({
+    id: "list",
+    phase: "done",
+    source: "mcp",
+    enterprise: "gateway",
+    question: "지표 목록",
+    answer: text,
+    preview,
+  });
+  assert.equal(doc.visuals, undefined);
+  assert.match(doc.body, /Line120/);
+});
+
+test("An enterprise selection keeps built-in calculation and the tool list on the PC", async (t) => {
+  const x = harness(t, pilot);
+  x.h.changeTarget("gateway");
+  await x.h.send("사용 가능한 도구");
+  assert.match(x.h.active.answer, /서한 지표 조회/);
+  assert.doesNotMatch(x.h.active.answer, /seohan_query/);
+  await x.h.send("목표 1000개 실적 783개 달성률과 잔여 수량 계산해");
+  assert.equal(x.h.active.phase, "approval");
+  assert.equal(x.h.active.source, "local");
+  assert.equal(x.h.active.approval.title, "생산 달성률 계산");
+  await x.h.decide(false);
+  assert.equal(x.h.current.target, "gateway");
+  assert.equal(x.by("seohan_read").length, 0);
+});
+
 test("Seohan MCP: catalog, natural query and evidence use only signed interactive reads", async (t) => {
   const x = harness(t, pilot);
   x.respond(async ({ call, started, token }) => {
@@ -685,8 +853,16 @@ test("Seohan MCP: malformed commands, unknown periods, denied and mismatched dat
     assert.equal(x.h.active.phase, "failed", q);
   }
   const count = x.h.current.turns.length;
-  await x.h.send("서한 MCP Bearer secret");
-  assert.equal(x.h.current.turns.length, count);
+  for (const sample of [
+    "Bearer secret",
+    "github_pat_FAKEONLY1234",
+    "-----BEGIN PRIVATE KEY-----",
+    "https://example.invalid/?access_token=dummy",
+  ]) {
+    await x.h.send("서한 MCP " + sample);
+    assert.equal(x.h.current.turns.length, count);
+    assert.match(x.h.error, /인증 토큰/);
+  }
   assert.equal(x.by("submit_chat").length, 0);
   assert.equal(x.by("seohan_read").length, 0);
   for (const r of [
@@ -734,7 +910,7 @@ test("Seohan MCP: cancellation and partial results cannot invent a comparison", 
 });
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
-function harness(t, custom = {}) {
+function harness(t, custom = {}, options) {
   let channel,
     receipt = null;
   const snapshots = new Map();
@@ -762,6 +938,9 @@ function harness(t, custom = {}) {
   };
   const core = { invoke, Channel: class {} };
   const api = moduleFor("api", { "@tauri-apps/api/core": core });
+  const clarification = moduleFor("clarification", {
+    "./legacy-schema.mjs": legacySchema,
+  });
   const { useHarness } = moduleFor(
     "harness",
     {
@@ -770,6 +949,15 @@ function harness(t, custom = {}) {
       "./planner": planner,
       "./seohan": seohan,
       "./chat-timing": moduleFor("chat-timing"),
+      "./example-context": moduleFor("example-context"),
+      "./conversation-title.mjs": conversationTitle,
+      "./turn-graph": turnGraph,
+      "./clarification": clarification,
+      "./factor-chat": moduleFor("factor-chat", {
+        "./clarification": clarification,
+        "@tauri-apps/api/core": core,
+        "./legacy-schema.mjs": legacySchema,
+      }),
       "./tool-activity.mjs": activity,
       "./answer-insights": moduleFor("answer-insights"),
       "./report-context": moduleFor("report-context"),
@@ -794,6 +982,7 @@ function harness(t, custom = {}) {
       profile,
       () => api.launch("chat", { left: 220, top: 52, width: 980, height: 720 }),
       (kind) => usage.push(kind),
+      options,
     ),
   );
   t.after(() => scope.stop());
@@ -849,6 +1038,471 @@ function harness(t, custom = {}) {
     },
   };
 }
+test("the shared turn graph isolates parallel decisions and binds context before tool selection", async () => {
+  const start = {
+    target: "factor",
+    origin: "user",
+    data: false,
+    gateway: "none",
+    task: "none",
+    read: false,
+    skill: false,
+    builtin: false,
+    opening: false,
+    detail: true,
+  };
+  const cases = [
+    [{ opening: true }, "factor", "open"],
+    [{}, "factor", "refine"],
+    [{ detail: false }, "factor", "keep"],
+    [
+      { origin: "option", task: "personal", skill: true, builtin: true },
+      "factor",
+      "keep",
+    ],
+    [{ origin: "option", data: true, skill: true }, "blocked-option", "keep"],
+    [
+      {
+        origin: "business-reply",
+        task: "personal",
+        builtin: true,
+        skill: true,
+      },
+      "business-reply",
+      "keep",
+    ],
+    [{ data: true, task: "candidate", read: true }, "review", "keep"],
+    [{ data: true, task: "candidate" }, "clarify", "keep"],
+    [
+      { data: true, task: "personal", target: "company", detail: false },
+      "task",
+      "keep",
+    ],
+    [{ task: "candidate" }, "task", "task"],
+    [{ task: "personal", detail: false, opening: true }, "task", "task"],
+    [{ task: "personal", detail: false }, "task", "keep"],
+    [
+      { target: "company", data: true, task: "candidate", read: true },
+      "company",
+      "keep",
+    ],
+    [
+      { target: "claude", data: true, task: "candidate", read: true },
+      "claude",
+      "keep",
+    ],
+    [{ target: "claude", skill: true }, "skill", "keep"],
+    [{ target: "report", builtin: true }, "builtin", "keep"],
+    [{ target: "report" }, "report", "keep"],
+    [{ gateway: "setup", data: true }, "setup-gateway", "keep"],
+    [{ target: "report", gateway: "legacy" }, "gateway", "keep"],
+    [{ target: "gateway" }, "gateway", "keep"],
+  ];
+  await Promise.all(
+    cases.map(async ([overrides, route, topic]) => {
+      const facts = Object.freeze({ ...start, ...overrides });
+      assert.deepEqual(await turnGraph.planTurn(facts), { route, topic });
+    }),
+  );
+});
+
+test("cancellation and disconnect during graph planning never dispatch tools, tasks or messages", async (t) => {
+  const calls = [];
+  const x = harness(
+    t,
+    { track: "cloud" },
+    {
+      factor: {
+        ask() {
+          calls.push("factor");
+        },
+      },
+      company: {
+        plan() {
+          calls.push("company");
+        },
+      },
+      tasks: {
+        plan: () => ({
+          personal: true,
+          execute() {
+            calls.push("task");
+          },
+        }),
+      },
+    },
+  );
+  const sending = x.h.send("내일 할 일에 일정 확인 추가");
+  await x.h.cancel();
+  await sending;
+  assert.equal(x.h.active.phase, "cancelled");
+  x.h.changeTarget("company");
+  const reading = x.h.send("오늘 생산량 조회");
+  x.h.forgetCompany("company");
+  await reading;
+  assert.equal(x.h.busy, false);
+  assert.equal(x.h.current.turns.length, 1);
+  assert.deepEqual(calls, []);
+});
+
+test("a linked detail can be shorter than the opening turn, while ordinary follow-ups cannot rename it", async (t) => {
+  const opening = "이번에 필요한 문서를 하나 작성하고 싶어";
+  const { h } = harness(
+    t,
+    { track: "cloud" },
+    {
+      factor: {
+        ask: async ({ question }) =>
+          question === opening
+            ? {
+                text: "어떤 문서인가요?",
+                clarification: {
+                  kind: "detail",
+                  prompt: "어떤 문서인가요?",
+                  options: [],
+                },
+              }
+            : { text: "답변" },
+      },
+    },
+  );
+  await h.send(opening);
+  await h.send("회의 안건 초안");
+  assert.equal(h.current.title, "회의 안건 초안");
+  await h.send("두 번째 문단의 날짜 표현을 더 자세히 풀어서 적어 줘.");
+  assert.equal(h.current.title, "회의 안건 초안");
+});
+
+test("thread titles use the opening detail, survive retries and never replace sent messages", async (t) => {
+  const sent = [];
+  const factor = {
+    ask: async ({ question }) => {
+      sent.push(question);
+      if (question === "작업")
+        return {
+          text: "어떤 작업인가요?",
+          clarification: {
+            kind: "detail",
+            prompt: "어떤 작업인가요?",
+            options: [],
+          },
+        };
+      if (question === "실패한 요청") throw Error("offline");
+      return { text: "본문 내용은 제목에 포함하지 않습니다." };
+    },
+  };
+  const { h } = harness(t, { track: "cloud" }, { factor });
+  await h.send("작업");
+  await h.send("실패한 요청");
+  assert.equal(h.current.title, "작업");
+  const detail = "팀별 예산을 별무리라고 부를게. 항목을 정리해 줘.";
+  await h.send(detail);
+  assert.equal(h.current.title, "별무리 팀별 예산");
+  await h.send("다시 알려줘");
+  assert.deepEqual(sent, ["작업", "실패한 요청", detail, "다시 알려줘"]);
+  assert.equal(h.current.turns[2].question, detail);
+  assert.equal(h.current.title, "별무리 팀별 예산");
+  h.changeTarget("company");
+  await h.send("다른 기업 질문");
+  h.forgetCompany("company");
+  assert.equal(h.current.title, "별무리 팀별 예산");
+  assert.equal(h.current.turns.length, 4);
+  h.newChat();
+  h.current.draft = "포장재 입고 기준을 확인해 줘. 답변은 표로 작성해 줘.";
+  h.newChat();
+  assert.equal(h.threads[0].title, "포장재 입고 기준");
+  assert.match(h.threads[0].draft, /표로 작성/);
+  h.current.draft = "api_key=do-not-display";
+  h.newChat();
+  assert.equal(h.threads[0].title, "작성 중인 대화");
+});
+test("the common chat needs neither Report nor a company and connectors never run implicitly", async (t) => {
+  const sent = [];
+  const factor = {
+    ask: async (turn, _, delta) => {
+      sent.push(turn.question);
+      delta("첫 ");
+      return { text: "첫 답변" };
+    },
+  };
+  const x = harness(
+    t,
+    { track: "cloud", approved: [], api: null, chat: null },
+    { factor },
+  );
+  await x.h.send("확인용 짧은 메일 써 줘");
+  assert.equal(x.h.active.source, "factor");
+  assert.equal(x.h.active.answer, "첫 답변");
+  await x.h.send("이번 주 출하 실적 알려줘");
+  assert.equal(x.h.active.phase, "setup");
+  assert.ok(x.h.active.needsConnector);
+  x.h.changeTarget("company");
+  await x.h.send("권한 없는 기업 조회");
+  assert.equal(x.h.active.phase, "setup");
+  assert.deepEqual(sent, ["확인용 짧은 메일 써 줘"]);
+  for (const cmd of [
+    "subscribe_report",
+    "submit_chat",
+    "open_report",
+    "seohan_read",
+    "field_request",
+    "company_query",
+  ])
+    assert.equal(x.by(cmd).length, 0, cmd);
+  let registered = true;
+  const y = harness(t, pilot, { factor, registered: async () => registered });
+  y.respond(async ({ call }) => ({
+    structuredContent:
+      call.name === "seohan_catalog"
+        ? { available: [{ ...args, unit: "PPM", as_of: at, status: "closed" }] }
+        : ppm,
+  }));
+  await y.h.send("서한 MCP 지표 목록");
+  assert.equal(y.h.active.phase, "setup");
+  assert.equal(y.by("seohan_read").length, 0);
+  y.h.changeTarget("gateway");
+  await y.h.send("서한 MCP 지표 목록");
+  assert.equal(y.h.active.phase, "done");
+  await y.h.send(monthQuestion);
+  assert.equal(y.h.active.phase, "done");
+  assert.equal(y.h.active.approval, undefined);
+  assert.match(y.h.active.answer, /\+300 PPM/);
+  registered = false;
+  await y.h.send("서한 MCP 지표 목록");
+  assert.equal(y.h.active.phase, "setup");
+  assert.deepEqual(
+    y.by("seohan_read").map((x) => x.call.name),
+    ["seohan_catalog", "seohan_query"],
+  );
+  assert.deepEqual(sent, ["확인용 짧은 메일 써 줘"]);
+});
+
+test("a connected company gets only the approved read from FACTOR, preserving the default target", async (t) => {
+  const reads = [];
+  const general = [];
+  const entry = { name: "조회 전용", server, readOnlyTools: ["ask_factory"] };
+  const company = {
+    plan: (question) => ({ entry, tool: "ask_factory", args: { question } }),
+    async query(read) {
+      reads.push(read.args);
+      return { text: "기업 조회 결과" };
+    },
+  };
+  const factor = {
+    async ask(turn) {
+      general.push(turn.question);
+      return { text: "일반 답변" };
+    },
+  };
+  const { h } = harness(
+    t,
+    { ...base, track: "cloud", api: null, chat: null, approved: [entry] },
+    { factor, company },
+  );
+  const q = "오늘 생산현황 확인해";
+  await h.send("회의 안내 메일 써 줘");
+  await h.send(q);
+  assert.equal(h.active.phase, "approval");
+  assert.equal(h.active.enterprise, "company");
+  assert.equal(h.active.source, "mcp");
+  assert.equal(h.active.approval.title, "기업 데이터 조회");
+  assert.ok(h.active.approval.destination.includes(server.url));
+  assert.deepEqual({ ...h.active.approval.arguments }, { question: q });
+  assert.deepEqual(reads, []);
+  await h.decide(false);
+  assert.deepEqual(reads, []);
+  await h.send(q);
+  await h.decide(true);
+  await h.decide(true);
+  assert.equal(h.active.phase, "done");
+  assert.equal(h.active.answer, "기업 조회 결과");
+  assert.equal(h.autoCompany, entry.name);
+  assert.equal(h.current.target ?? "factor", "factor");
+  assert.equal(reads.length, 1);
+  assert.deepEqual({ ...reads[0] }, { question: q });
+  await h.send("가동률 계산 방법 설명해 줘");
+  assert.deepEqual(general, [
+    "회의 안내 메일 써 줘",
+    "가동률 계산 방법 설명해 줘",
+  ]);
+  await h.send(calculation);
+  assert.equal(h.active.source, "local");
+  await h.decide(false);
+  await h.send("오늘 SPC 검사 이력 조회");
+  assert.equal(h.active.phase, "done");
+  assert.equal(reads.length, 2);
+  h.stopCompanyRouting();
+  await h.send("어제 생산 실적 확인해");
+  assert.equal(h.active.phase, "approval");
+  h.forgetCompany("company");
+  await h.decide(true);
+  assert.equal(reads.length, 2);
+  assert.equal(h.autoCompany, "");
+  assert.equal(h.busy, false);
+  assert.ok(!JSON.stringify(h.threads).includes(q));
+  assert.ok(!JSON.stringify(h.threads).includes("기업 조회 결과"));
+});
+
+test("a report clarification follows its approved company thread without personal history", async (t) => {
+  const reads = [],
+    general = [];
+  const entry = {
+    name: "사내 조회",
+    server,
+    readOnlyTools: ["ask_factory"],
+    reportLogin: {},
+  };
+  const company = {
+    plan: (question) => ({ entry, tool: "ask_factory", args: { question } }),
+    async query(plan, callId, _started, handle) {
+      assert.deepEqual(Object.keys(plan.args), ["question"]);
+      reads.push({ question: plan.args.question, callId, handle });
+      return {
+        text: "어떤 항목을 조회할까요?",
+        preview: {
+          choices: ["운반비", "포장비", "둘 다"],
+          blocks: [],
+          noData: false,
+          omitted: false,
+        },
+      };
+    },
+  };
+  const factor = {
+    async ask(turn) {
+      general.push(turn.question);
+      return { text: "일반 답변" };
+    },
+  };
+  const { h } = harness(
+    t,
+    { ...base, track: "cloud", api: null, chat: null, approved: [entry] },
+    { factor, company },
+  );
+  const q = "2026년 10월 영업 출하 단위 경비의 계획과 실적은 EA당 각각 얼마야?";
+  const read = async (text) => {
+    const n = reads.length;
+    await h.send(text);
+    if (!n || !h.autoCompany) {
+      assert.equal(h.active.phase, "approval", text);
+      assert.equal(reads.length, n);
+      await h.decide(true);
+    } else {
+      assert.ok(!h.active.approval);
+      assert.ok(!h.active.steps.some((s) => s.label.includes("승인 대기")));
+    }
+    assert.equal(h.active.phase, "done");
+    assert.equal(reads.length, n + 1);
+    return reads.at(-1);
+  };
+  const first = h.current.id;
+  const a = await read(q);
+  assert.match(a.handle, /^[0-9a-f-]{36}$/);
+  assert.notEqual(a.handle, first);
+  const b = await read("전부 조회해줘");
+  assert.equal(b.handle, a.handle);
+  assert.notEqual(b.callId, a.callId);
+  assert.equal(b.question, "전부 조회해줘");
+  h.newChat();
+  await h.send("전부 조회해줘");
+  assert.deepEqual(general, ["전부 조회해줘"]);
+  const c = await read(q);
+  assert.notEqual(c.handle, a.handle);
+  h.select(first);
+  assert.equal((await read("두 번째")).handle, a.handle);
+  assert.equal((await read("2")).handle, a.handle);
+  await h.send("이메일 작성 방법을 설명해 줘");
+  assert.equal(general.at(-1), "이메일 작성 방법을 설명해 줘");
+  h.forgetCompany("company");
+  assert.notEqual((await read(q)).handle, a.handle);
+});
+
+test("explicit company reads skip both approval states and never enable implicit routing", async (t) => {
+  const reads = [];
+  const entry = { name: "선택한 회사", server, readOnlyTools: ["ask_factory"] };
+  const company = {
+    plan: (question) => ({ entry, tool: "ask_factory", args: { question } }),
+    async query(plan) {
+      reads.push(plan.args.question);
+      return { text: "조회 완료" };
+    },
+  };
+  const { h } = harness(
+    t,
+    { ...base, track: "cloud", approved: [entry] },
+    { factor: {}, company },
+  );
+  h.changeTarget("company");
+  for (const q of ["이번 달 생산 실적 조회", "어제 SPC 불량 건수 조회"]) {
+    await h.send(q);
+    assert.equal(h.active.phase, "done");
+    assert.equal(h.active.enterprise, "company");
+    assert.equal(
+      h.active.steps.some((s) => /승인|Windows/.test(s.label)),
+      false,
+    );
+    assert.equal(h.autoCompany, "");
+  }
+  assert.equal(reads.length, 2);
+  h.changeTarget("factor");
+  await h.send("오늘 생산현황 확인해");
+  assert.equal(h.active.phase, "approval");
+  await h.decide(true);
+  assert.equal(h.autoCompany, entry.name);
+  entry.name = "다른 회사";
+  await h.send("오늘 생산현황 확인해");
+  assert.equal(h.active.phase, "approval");
+  entry.name = "중간 변경";
+  await h.decide(true);
+  assert.equal(h.active.phase, "setup");
+  assert.equal(reads.length, 3);
+});
+
+test("drafts follow the selected destination and revoking a source erases only its own drafts", async (t) => {
+  const { h } = harness(t, base, { factor: {} });
+  const a = h.current.id;
+  h.current.draft = "개인";
+  h.changeTarget("company");
+  assert.equal(h.current.draft, "");
+  h.current.draft = "기업";
+  h.changeTarget("report");
+  h.current.draft = "사번";
+  h.changeTarget("gateway");
+  h.newChat();
+  h.select(a);
+  assert.equal(h.current.draft, "개인");
+  h.changeTarget("report");
+  assert.equal(h.current.draft, "사번");
+  h.forgetCompany("report");
+  assert.equal(h.current.target, "factor");
+  assert.equal(h.current.draft, "개인");
+  assert.ok(!JSON.stringify(h.threads).includes("사번"));
+  h.changeTarget("company");
+  assert.equal(h.current.draft, "기업");
+  h.changeTarget("factor");
+  h.forgetCompany("company");
+  assert.ok(!JSON.stringify(h.threads).includes("기업"));
+  assert.equal(h.current.draft, "개인");
+});
+
+test("a direct change of signed-in Report user purges its conversation without closing FACTOR", async (t) => {
+  const x = harness(t, base, {
+    factor: { ask: async () => ({ text: "독립 대화" }) },
+    registrationOnly: true,
+  });
+  x.login(true, 1);
+  await x.h.send("메일 작성");
+  x.h.changeTarget("report");
+  await x.h.send("리포트 전용 질문");
+  x.emit("delta", "기업 결과");
+  x.emit("done");
+  x.login(true, 2);
+  assert.equal(x.h.current.target, "factor");
+  assert.equal(x.h.current.turns.length, 1);
+  assert.equal(x.h.current.turns[0].answer, "독립 대화");
+  assert.equal(x.h.authenticated, true);
+});
+
 test("activity belongs to the confirmed call, not the proposal or a denied request", async (t) => {
   const x = harness(t, field);
   x.login();

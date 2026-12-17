@@ -1,15 +1,28 @@
 #![windows_subsystem = "windows"]
+mod advice;
+mod agent_link;
 mod agent_schema;
+mod api_provider;
+mod click_watch;
+mod company;
+mod factor_auth;
+mod factor_chat;
 mod field;
+mod logins;
 mod mcp;
 mod network;
 use network::{Endpoints, Settings};
 mod policy;
+mod protected_data;
 mod relay;
 mod sample;
 mod seohan;
 mod site;
+mod skill_run;
+mod skills;
+mod task_sync;
 mod today;
+mod work_context;
 use policy::{Profile, Server};
 use serde_json::{json, Value};
 use tauri::{
@@ -44,7 +57,7 @@ fn close_documents(app: &tauri::AppHandle) {
     }
 }
 
-fn profile(w: &Webview) -> Result<Profile, String> {
+fn workspace_only(w: &Webview) -> Result<(), String> {
     let url = w.url().map_err(|_| "창 주소 오류")?;
     if w.label() != "workspace"
         || w.window().label() != "workspace"
@@ -53,6 +66,11 @@ fn profile(w: &Webview) -> Result<Profile, String> {
     {
         return Err("허용되지 않은 화면입니다.".into());
     }
+    Ok(())
+}
+fn device_profile(w: &Webview) -> Result<Profile, String> {
+    workspace_only(w)?;
+    w.state::<factor_auth::Accounts>().generation()?;
     let dir = w
         .app_handle()
         .path()
@@ -62,7 +80,7 @@ fn profile(w: &Webview) -> Result<Profile, String> {
     if p.identifier != w.config().identifier {
         return Err("배포 설정이 일치하지 않습니다.".into());
     }
-    if p.verification && !p.site {
+    if p.track == "seohan" && p.verification && !p.site {
         if let Some(e) = w
             .state::<Settings>()
             .0
@@ -73,6 +91,11 @@ fn profile(w: &Webview) -> Result<Profile, String> {
             e.apply(&mut p)
         }
     }
+    Ok(p)
+}
+fn profile(w: &Webview) -> Result<Profile, String> {
+    let mut p = device_profile(w)?;
+    w.state::<factor_auth::Accounts>().attach_policy(&mut p)?;
     Ok(p)
 }
 #[tauri::command]
@@ -107,8 +130,24 @@ async fn diagnose(window: Webview) -> Result<Value, String> {
     network::diagnose(Endpoints::from_profile(&profile(&window)?)?).await
 }
 #[tauri::command]
-fn workspace(window: Webview) -> Result<Profile, String> {
-    profile(&window)
+async fn workspace(window: Webview, discover_for: Option<u64>) -> Result<Profile, String> {
+    let Some(generation) = discover_for else {
+        return profile(&window);
+    };
+    let p = device_profile(&window)?;
+    let accounts = window.state::<factor_auth::Accounts>();
+    if !policy::accepts_account_policy(&p) {
+        return Ok(p);
+    }
+    let status = accounts.discover_policy(generation, p).await?;
+    let mut fresh = profile(&window)?;
+    if accounts.generation()? != generation {
+        return Err("FACTOR_SESSION_EXPIRED".into());
+    }
+    if policy::accepts_account_policy(&fresh) {
+        fresh.policy_status = status.into();
+    }
+    Ok(fresh)
 }
 
 #[tauri::command]
@@ -207,8 +246,12 @@ async fn open_report(
     if p.track != "seohan" || p.api.is_none() || p.chat.is_none() {
         return Err("서한 사내 서버 설정이 필요합니다.".into());
     }
+    let connecting = route == "register";
+    if !connecting && !window.state::<relay::Relay>().signed_in() {
+        return Err("MCP 및 플러그인에서 서한 MCP를 먼저 등록하세요.".into());
+    }
     let path = match route.as_str() {
-        "chat" => "/",
+        "register" | "chat" => "/",
         "history" => "/history",
         "generate" => "/generate",
         "ontology" => "/ontology",
@@ -364,6 +407,9 @@ async fn mcp_request(
     started: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value, String> {
     let p = profile(&window)?;
+    if company::dedicated(&p, &server) {
+        return Err("기업 MCP는 등록 후 대화 대상에서 선택하세요.".into());
+    }
     let tool = validate_mcp(
         &p.track,
         &server,
@@ -422,6 +468,9 @@ async fn mcp_request(
         }
     }
     let current = profile(&window)?;
+    if company::dedicated(&current, &server) {
+        return Err("기업 MCP의 승인 정책이 변경되었습니다.".into());
+    }
     let check = server.clone();
     // On Windows the verified executable stays open without write/delete sharing through launch.
     let _executable = tauri::async_runtime::spawn_blocking(move || match tool {
@@ -456,6 +505,7 @@ fn cancel_mcp(window: Webview, request_id: String) -> Result<bool, String> {
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("--production-mcp") => return sample::serve(),
+        Some("--agent-mcp") => return agent_link::agent_mcp(),
         Some("--check-field-profile") => {
             std::process::exit(if field::check_package(std::env::args().nth(2)) {
                 0
@@ -498,17 +548,34 @@ fn main() {
         }
         _ => (),
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(windows, test))]
+    let builder = builder.any_thread();
+    builder
+        .manage(factor_auth::Accounts::default())
+        .manage(factor_chat::Requests::default())
+        .manage(company::Connection::default())
+        .manage(seohan::Connection::default())
         .manage(Settings::default())
         .manage(field::account::Challenge::default())
         .manage(site::Requests::default())
         .manage(relay::Relay::default())
+        .manage(api_provider::ApiProviders::default())
+        .manage(agent_link::AgentLink::default())
         .on_window_event(|w, event| {
+            skill_run::follow(w, event);
             if matches!(event, tauri::WindowEvent::Destroyed) && w.label() == "workspace" {
                 mcp::cancel_workspace();
+                w.state::<factor_auth::Accounts>().clear();
+                w.state::<factor_chat::Requests>().clear();
+                w.state::<company::Connection>().clear();
+                w.state::<seohan::Connection>().clear();
                 w.state::<field::account::Challenge>().clear();
                 w.state::<site::Requests>().close();
                 w.state::<relay::Relay>().closed();
+                w.state::<api_provider::ApiProviders>().clear();
+                w.state::<agent_link::AgentLink>().clear();
+                advice::stop(w.app_handle());
                 close_documents(w.app_handle());
             }
         })
@@ -539,7 +606,24 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             workspace,
+            factor_auth::factor_boot,
+            factor_auth::factor_login,
+            factor_auth::factor_cancel,
+            factor_auth::factor_logout,
+            factor_auth::factor_pulse,
+            factor_auth::profile::factor_profile,
+            factor_auth::profile::factor_profile_save,
+            factor_chat::factor_chat,
+            factor_chat::factor_abort,
+            company::company_connection,
+            company::company_query,
+            company::company_claude,
+            seohan::registration::seohan_connection,
+            task_sync::today_sync,
             today::today_store,
+            skills::skill_store,
+            work_context::context_store,
+            factor_auth::work_profile,
             today::today_attention,
             today::today_clock,
             focus_workspace,
@@ -563,7 +647,17 @@ fn main() {
             relay::photos::report_issue_photo,
             site::site_fetch,
             site::site_cancel,
-            relay::report_event
+            relay::report_event,
+            click_watch::skill_watch,
+            advice::advice_watch,
+            skill_run::skill_run,
+            skill_run::run_sessions,
+            api_provider::api_providers,
+            api_provider::api_chat,
+            api_provider::api_chat_stop,
+            agent_link::agent_link,
+            agent_link::agent_chat,
+            agent_link::agent_chat_stop
         ])
         .run(tauri::generate_context!())
         .expect("FACTOR startup");
@@ -572,6 +666,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run by tests/native-access.mjs in a disposable WebView2 profile"]
+    fn native_desktop() {
+        let dir = std::path::PathBuf::from(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").unwrap());
+        assert!(dir.is_absolute() && dir.is_dir());
+        let port = std::env::var("FACTOR_TEST_AUTH_PORT")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        assert!(port > 1024);
+        factor_auth::TEST_PORT.set(port).unwrap();
+        super::main();
+    }
 
     #[test]
     fn report_panel_respects_workspace_edges() {

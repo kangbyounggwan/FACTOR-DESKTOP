@@ -11,7 +11,7 @@ import threading
 import time
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -112,17 +112,32 @@ async def startup():
         raise RuntimeError("FACTOR_CHAT_DEPLOYMENT and FACTOR_CHAT_JOURNAL are required")
     if path and (active or os.path.isfile(path)):
         db = await _maintain(path)
-        while await _io(db.collect) == 256:
-            await asyncio.sleep(0)
+        try:
+            while await _io(db.collect) == 256:
+                await asyncio.sleep(0)
+            if active:
+                await _io(db.open_writer)
+        except BaseException:
+            await shutdown()
+            raise
 
 
 async def shutdown():
+    loop = asyncio.get_running_loop()
+    journals = {db for running, db in _cleaners if running is loop}
     tasks = [t for t in list(_workers.values()) + list(_cleaners.values())
              if t.get_loop() is asyncio.get_running_loop()]
     for task in tasks:
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
+    for db in journals:
+        # Cancellation can precede the cleaner's first iteration.
+        _cleaners.pop((loop, db), None)
+        if not any(other is db for _, other in _cleaners):
+            await asyncio.to_thread(db.close_writer)
+    if not _cleaners:
+        _journal.cache_clear()
 
 
 async def _identity(principal, turn):
@@ -255,8 +270,17 @@ async def _stream(db, key, after, replay):
 
 
 @router.post("")
-async def accept(request: ChatRequest, pipeline=Depends(get_pipeline),
-                 principal: Principal | None = Depends(get_stream_principal)):
+async def accept_http(request: ChatRequest, http_request: Request, pipeline=Depends(get_pipeline),
+                      principal: Principal | None = Depends(get_stream_principal)):
+    # The negotiated V2 handler already binds its pipeline. Direct internal
+    # submissions must enter the same engine exactly once as well.
+    engine = getattr(http_request.app.state, "conversation_engine", None)
+    if engine is not None:
+        pipeline = engine.report(pipeline, principal)
+    return await accept(request, pipeline, principal)
+
+
+async def accept(request: ChatRequest, pipeline, principal: Principal | None):
     key, db = await _identity(principal, request.client_turn_id)
     if (request.harness_version != 3 or request.page_snapshot is not None
             or request.user_id is not None or request.company_id is not None or not request.message.strip()

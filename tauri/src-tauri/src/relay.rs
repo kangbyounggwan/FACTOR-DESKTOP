@@ -344,6 +344,9 @@ pub fn subscribe_report(window: Webview, sink: Channel<Value>) -> Result<(), Str
 }
 #[tauri::command]
 pub fn report_event(window: Webview, event: Event) -> Result<(), String> {
+    window
+        .state::<crate::factor_auth::Accounts>()
+        .generation()?;
     if window.label() != "report"
         || window.window().label() != "workspace"
         || window

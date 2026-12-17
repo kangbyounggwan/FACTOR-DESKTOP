@@ -1,6 +1,6 @@
-//! Per-user daily reminders. The report WebView has no access to these commands.
-//! A one-off task, draft or chat is never accepted as part of this store.
-use crate::{profile, relay::Relay};
+//! Per-account schedules. The report WebView cannot access these commands.
+//! Plain same-day notes, drafts and chats do not enter this store.
+use crate::{factor_auth::Accounts, profile};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,18 +22,20 @@ use windows_sys::Win32::{
 };
 
 const LIMIT: u64 = 192 * 1024;
-const STORAGE: &str = "반복 일정 파일을 확인하세요.";
-const FORMAT: &str = "반복 일정 형식이 올바르지 않습니다.";
+const STORAGE: &str = "일정 파일을 확인하세요.";
+const FORMAT: &str = "일정 형식이 올바르지 않습니다.";
 const CONFLICT: &str = "TODAY_CONFLICT";
 static CLOCK: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Daily {
+pub(crate) struct Daily {
     id: String,
     title: String,
     time: String,
     daily: bool,
+    #[serde(default)]
+    dated: bool,
     first_on: String,
     completed_on: String,
     dismissed_on: String,
@@ -78,12 +80,21 @@ fn valid_time(time: &str) -> bool {
     )
 }
 fn validate(items: &[Daily]) -> Result<(), String> {
+    validate_rows(items, false)
+}
+
+pub(crate) fn validate_rows(items: &[Daily], shared: bool) -> Result<(), String> {
     let mut ids = HashSet::new();
     if items.len() > 100
         || items.iter().any(|item| {
-            !item.daily
-                || !valid_time(&item.time)
-                || item.id.len() != 36
+            (if item.time.is_empty() {
+                item.daily
+                    || (!shared && !item.dated)
+                    || item.snooze_until > 0
+                    || !item.dismissed_on.is_empty()
+            } else {
+                !valid_time(&item.time)
+            }) || item.id.len() != 36
                 || !item.id.bytes().enumerate().all(|(i, b)| {
                     if matches!(i, 8 | 13 | 18 | 23) {
                         b == b'-'
@@ -109,7 +120,11 @@ fn validate(items: &[Daily]) -> Result<(), String> {
 
 // Windows user scope, never CRYPTPROTECT_LOCAL_MACHINE. Bind the ciphertext
 // to its app/server/account partition as additional entropy.
-fn protect(input: &mut [u8], partition: &[u8; 32], encrypt: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn protect(
+    input: &mut [u8],
+    partition: &[u8; 32],
+    encrypt: bool,
+) -> Result<Vec<u8>, String> {
     let mut salt = *partition;
     let entropy = CRYPT_INTEGER_BLOB {
         cbData: salt.len() as u32,
@@ -239,14 +254,14 @@ fn store(dir: &Path, key: &[u8; 32], update: Option<Snapshot>) -> Result<Snapsho
     Ok(update)
 }
 
-fn directory(window: &Webview) -> Result<PathBuf, String> {
+pub(crate) fn storage_root(window: &Webview) -> Result<PathBuf, String> {
     // Respect an isolated WebView user data directory, e.g. a disposable QA
     // profile. An isolated app must never overwrite the regular user's tasks.
     let root = match std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() && dir.is_dir() => dir.join(&window.config().identifier),
         _ => window.path().app_local_data_dir().map_err(|_| STORAGE)?,
     };
-    Ok(root.join("daily-v1"))
+    Ok(root)
 }
 
 #[tauri::command]
@@ -256,9 +271,9 @@ pub fn today_store(
     update: Option<Snapshot>,
 ) -> Result<Snapshot, String> {
     let p = profile(&window)?;
-    let employee = window.state::<Relay>().schedule_partition(generation)?;
-    let key = partition(&p.identifier, p.api.as_deref(), employee.as_deref());
-    store(&directory(&window)?, &key, update)
+    let account = window.state::<Accounts>().schedule_scope(generation)?;
+    let key = partition(&p.identifier, Some("FACTOR Desktop"), Some(&account));
+    store(&storage_root(&window)?.join("daily-v1"), &key, update)
 }
 
 #[tauri::command]
@@ -305,6 +320,7 @@ mod tests {
             title: "아침 출하 일정 확인".into(),
             time: "08:30".into(),
             daily: true,
+            dated: false,
             first_on: "2028-02-29".into(),
             completed_on: String::new(),
             dismissed_on: String::new(),
@@ -312,7 +328,7 @@ mod tests {
         }
     }
     #[test]
-    fn rejects_one_offs_invalid_dates_times_and_unbounded_records() {
+    fn accepts_only_scheduled_items_with_bounded_values() {
         let good = entry();
         let valid = |item| validate(&[item]).is_ok();
         assert!(valid(good.clone()));
@@ -343,8 +359,19 @@ mod tests {
                 ..entry()
             }));
         }
+        assert!(valid(Daily {
+            daily: false,
+            ..entry()
+        }));
+        assert!(valid(Daily {
+            daily: false,
+            dated: true,
+            time: String::new(),
+            ..entry()
+        }));
         assert!(!valid(Daily {
             daily: false,
+            time: String::new(),
             ..entry()
         }));
         assert!(!valid(Daily {

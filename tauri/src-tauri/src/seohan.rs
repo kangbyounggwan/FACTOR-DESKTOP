@@ -1,8 +1,13 @@
 //! User-initiated Seohan monthly reads. Never accepts a token, issuer, arbitrary
 //! RPC or a chat-server proposal. All OAuth settings come from the signed policy.
 mod auth;
+pub(crate) use auth::factor_authorize_report;
+#[cfg(test)]
+pub(crate) use auth::{authorize_report, factor_exchange};
 mod gateway;
+pub mod registration;
 pub use gateway::check_cli;
+pub use registration::Connection;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -132,7 +137,8 @@ pub fn check_contract(name: &str, tool: &Value) -> Result<(), String> {
 }
 
 fn approved_entry<'a>(p: &'a Profile, server: &Server) -> Result<(&'a Entry, &'a OAuth), String> {
-    if p.track != "seohan" || p.policy_key.is_none() || p.policy_status != "valid" {
+    let managed = p.track == "cloud" && p.managed_companies && p.policy_expires_at.is_some();
+    if (p.track != "seohan" && !managed) || p.policy_key.is_none() || p.policy_status != "valid" {
         return Err(INVALID.into());
     }
     let mut list = p.approved.iter().filter(|e| e.seohan_oauth.is_some());
@@ -184,23 +190,18 @@ pub async fn seohan_read(
     if auth != login {
         return Err(INVALID.into());
     }
+    let accounts = window.state::<crate::factor_auth::Accounts>();
+    let connection = window.state::<Connection>();
+    let key = registration::key(&initial, &server, accounts.generation()?)?;
+    let serial = connection.serial(&key)?;
     let request = mcp::register(request_id)?;
-    let confirmation = request.confirmation();
-    let parent = window
-        .window()
-        .hwnd()
-        .map_err(|_| "업무 창을 찾을 수 없습니다.")?
-        .0 as isize;
-    let target = server.clone();
-    let action = call.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        confirmation.confirm(parent, &target, &Some(action), true)
-    })
-    .await
-    .map_err(|_| "권한 확인 오류")??;
+    // The active registration owns a native read grant. Recheck at the
+    // actual call too, as the user can disconnect during MCP discovery.
     let recheck = || -> Result<(), String> {
         let now = crate::profile(&window)?;
-        if window.state::<Relay>().epoch()? != epoch
+        if registration::key(&now, &server, accounts.generation()?)? != key
+            || connection.serial(&key)? != serial
+            || window.state::<Relay>().epoch()? != epoch
             || now.api != initial.api
             || now.chat != initial.chat
             || now.storage != initial.storage
@@ -211,24 +212,23 @@ pub async fn seohan_read(
         Ok(())
     };
     recheck()?;
-    let Server::Http { url } = &server else {
-        return Err(INVALID.into());
-    };
     let progress: tauri::ipc::Channel<String> = started.channel_on(window.clone());
     let client = mcp::https_client()?;
-    let bearer = request
-        .login(auth::authorize(&client, url, &auth, |address| {
-            recheck()?;
-            let _ = progress.send("login".into());
-            crate::relay::plugins::open_login(address)
-                .map_err(|_| "로그인 브라우저를 열 수 없습니다.".to_owned())
-        }))
-        .await?;
-    recheck()?;
+    let (active, bearer) = connection.token(&key)?;
+    if active != serial {
+        return Err(registration::REGISTER.into());
+    }
     let result = request
-        .run_seohan(client, server.clone(), call.clone(), bearer, || {
-            let _ = progress.send("started".into());
-        })
+        .run_seohan(
+            client,
+            server.clone(),
+            call.clone(),
+            bearer,
+            &recheck,
+            || {
+                let _ = progress.send("started".into());
+            },
+        )
         .await?;
     recheck()?;
     Ok(result)

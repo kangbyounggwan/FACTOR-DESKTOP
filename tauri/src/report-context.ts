@@ -81,6 +81,7 @@ export function priorReportInputs(
       preview.noData ||
       preview.omitted ||
       preview.choices.length ||
+      preview.clarification ||
       preview.checks?.length ||
       t.workdayNote?.review === "limited" ||
       t.workdayNote?.review === "unavailable" ||

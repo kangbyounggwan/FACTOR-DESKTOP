@@ -1,0 +1,884 @@
+/* The studio scrolls independently of chat. Use its content width for the
+   layout because the navigation and task panels can be opened separately. */
+.skill-desk {
+  --sk-ink: #1c1d22;
+  --sk-faint: #63666f;
+  --sk-line: #e6e6e8;
+  --sk-hover: #f4f4f5;
+  --muted: var(--sk-faint);
+  container: studio / inline-size;
+  overflow: auto;
+  min-width: 0;
+  min-height: 0;
+  scrollbar-width: thin;
+  scrollbar-color: #d5d6d9 transparent;
+  color: var(--sk-ink);
+  overflow-wrap: anywhere;
+  outline: none;
+  font-size: 14px;
+  line-height: 1.55;
+  background: white;
+  text-align: left;
+  scroll-padding: 18px;
+}
+.sk-wrap {
+  margin: 0 auto;
+  padding: 20px clamp(18px, 5cqi, 58px) 80px;
+  max-width: 1000px;
+}
+.sk-wrap.wide {
+  max-width: 1136px;
+}
+.skill-desk :is(h2, h3, strong) {
+  color: inherit;
+}
+.skill-desk h2 {
+  font-size: 22px;
+  font-weight: 670;
+  letter-spacing: -0.03em;
+  line-height: 1.4;
+}
+.skill-desk h3 {
+  font-size: 15px;
+  font-weight: 610;
+  letter-spacing: -0.01em;
+  line-height: 1.5;
+}
+.skill-desk fieldset {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.skill-desk label {
+  color: inherit;
+}
+.skill-desk :is(input, textarea, select) {
+  min-width: 0;
+  margin-top: 0;
+}
+.skill-desk input[hidden] {
+  display: none;
+}
+:where(.skill-desk)
+  :is(
+    input:not([type="checkbox"], [type="radio"], [type="file"]),
+    textarea,
+    select
+  ) {
+  width: 100%;
+  background: #fff;
+  border: 1px solid #dcdee1;
+  border-radius: 9px;
+  color: #191a1d;
+  padding: 8px 12px;
+  font-size: 14px;
+  line-height: 1.5;
+  font-weight: 430;
+  min-height: 40px;
+  outline-offset: 0;
+}
+:where(.skill-desk) :is(input, textarea, select):focus {
+  border-color: #737a85;
+  outline: 2px solid #364e6714;
+  outline-offset: 0;
+}
+:where(.skill-desk) :is(input, textarea)::placeholder {
+  color: #80848c;
+  opacity: 1;
+}
+:where(.skill-desk) select {
+  cursor: pointer;
+  padding-right: 24px;
+}
+.skill-desk textarea {
+  resize: vertical;
+  vertical-align: top;
+}
+.skill-desk input[type="checkbox"],
+.skill-desk input[type="radio"] {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  accent-color: #1d1e20;
+  margin: 3px 0 0;
+  cursor: pointer;
+}
+:where(.skill-desk) button {
+  font-size: 14px;
+  gap: 7px;
+  font-weight: 520;
+  min-width: 0;
+  justify-content: center;
+  line-height: 1.4;
+  max-width: 100%;
+}
+.skill-desk button:disabled {
+  cursor: default;
+}
+:where(.skill-desk) svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.8;
+}
+.skill-desk :is(button, summary):focus-visible {
+  outline: 2px solid #2156bd;
+  outline-offset: 2px;
+}
+:where(.skill-desk) button:hover {
+  color: inherit;
+}
+.sk-row,
+.sk-actions,
+.sk-modal-actions,
+.sk-line,
+.sk-nav,
+.sk-filters,
+.sk-identity,
+.sk-name,
+.sk-desc,
+.sk-identity,
+.sk-notice,
+.sk-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.sk-row,
+.sk-nav,
+.sk-error,
+.sk-notice,
+.sk-line {
+  justify-content: space-between;
+}
+.sk-row,
+.sk-actions,
+.sk-modal-actions,
+.sk-nav,
+.sk-name {
+  flex-wrap: wrap;
+}
+.sk-actions,
+.sk-modal-actions {
+  gap: 8px;
+}
+.sk-primary,
+.sk-plain,
+.sk-ghost,
+.sk-danger,
+.sk-round,
+.sk-text,
+.sk-back {
+  border: 1px solid transparent;
+  min-height: 36px;
+  border-radius: 9px;
+  padding: 7px 13px;
+  font-size: 14px;
+  line-height: 1.35;
+  transition:
+    background-color 0.15s,
+    border-color 0.15s;
+}
+.sk-primary,
+.sk-danger {
+  font-weight: 560;
+  color: white;
+  background: #1c1d20;
+}
+.sk-primary:hover:not(:disabled) {
+  background: #35363b;
+  color: white;
+}
+.sk-danger {
+  background: #b52d2b;
+}
+.sk-danger:hover:not(:disabled) {
+  background: #932423;
+  color: white;
+}
+.sk-ghost {
+  color: var(--sk-ink);
+  border-color: #dcdde0;
+  background: white;
+}
+.sk-plain,
+.sk-back,
+.sk-round,
+.sk-text {
+  color: #535660;
+  padding-inline: 8px;
+}
+.sk-plain:hover:not(:disabled),
+.sk-round:hover:not(:disabled),
+.sk-back:hover:not(:disabled),
+.sk-ghost:hover:not(:disabled) {
+  background: var(--sk-hover);
+  color: var(--sk-ink);
+}
+.sk-plain:disabled,
+.sk-primary:disabled,
+.sk-danger:disabled,
+.sk-ghost:disabled {
+  pointer-events: none;
+}
+.sk-round {
+  flex: none;
+  padding: 0;
+  width: 34px;
+  height: 34px;
+  min-height: 30px;
+}
+.sk-text {
+  padding-inline: 0;
+  color: #234fba;
+  font-weight: 520;
+}
+.sk-text:hover:not(:disabled) {
+  color: #16377d;
+  text-decoration: underline;
+}
+.sk-text svg,
+.sk-plain svg {
+  width: 15px;
+  height: 15px;
+}
+.sk-back {
+  margin-left: -9px;
+}
+.sk-nav {
+  padding-bottom: 15px;
+  border-bottom: 1px solid var(--sk-line);
+  margin-bottom: 30px;
+}
+.sk-nav nav {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-left: -9px;
+}
+.sk-nav nav button {
+  padding: 8px 12px;
+  border-radius: 9px;
+  color: #64666d;
+  min-height: 36px;
+}
+.sk-nav nav button:hover {
+  background: #f7f7f8;
+}
+.sk-nav nav button[aria-current] {
+  background: #f0f0f1;
+  color: #18191c;
+  font-weight: 620;
+}
+.sk-nav nav span {
+  font-variant-numeric: tabular-nums;
+  color: #676971;
+  font-size: 13px;
+}
+.sk-nav .out {
+  width: 14px;
+  height: 14px;
+  color: var(--sk-faint);
+}
+.sk-nav .sk-text {
+  padding-inline: 6px;
+}
+/* Where a session opened from the list stands, and the new skills that
+   came back from it, in one column as wide as a card. */
+.sk-share {
+  display: grid;
+  gap: 6px;
+  max-width: 720px;
+  margin: -10px 0 18px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: #f6f7f9;
+  font-size: 13px;
+  line-height: 1.55;
+  color: #43464d;
+}
+.sk-share .sk-check {
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.55;
+}
+.sk-share .sk-check input {
+  margin-top: 2px;
+}
+.sk-share .warn,
+.sk-proposals .fail {
+  color: #93302a;
+}
+.sk-share .stalled {
+  color: #8d5100;
+}
+.sk-proposals {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 22px;
+}
+.sk-proposals .fail {
+  max-width: 720px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: #fff3f0;
+  font-size: 13px;
+}
+.sk-intro {
+  margin: 12px 0 24px;
+}
+.sk-intro h2 {
+  font-size: 24px;
+  letter-spacing: -0.8px;
+}
+.sk-intro p {
+  margin-top: 6px;
+  font-size: 15px;
+}
+.sk-muted {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--sk-faint);
+}
+.sk-filters {
+  gap: 10px;
+}
+.sk-find {
+  flex: 1;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  height: 41px;
+  padding: 0 13px;
+  border: 1px solid #e0e1e4;
+  border-radius: 10px;
+  color: #777a81;
+  min-width: 0;
+}
+.sk-find:focus-within {
+  border-color: #838894;
+  outline: 2px solid #364e6714;
+}
+.sk-find input {
+  outline: none;
+  border: 0;
+  padding: 0;
+  min-height: 0;
+  background: transparent;
+}
+.sk-filters > select {
+  width: auto;
+  min-width: 126px;
+  max-width: 35%;
+}
+.sk-group {
+  margin: 32px 0 0;
+}
+.sk-group > h3 {
+  font-size: 13px;
+  color: var(--sk-faint);
+  margin-bottom: 7px;
+  font-weight: 550;
+}
+.sk-line {
+  gap: 18px;
+  padding: 19px 0;
+}
+.sk-line + .sk-line,
+.sk-group + .sk-group {
+  border-top: 1px solid var(--sk-line);
+}
+.sk-group + .sk-group {
+  padding-top: 21px;
+  margin-top: 0;
+}
+.sk-line .sk-actions {
+  flex-shrink: 0;
+}
+.sk-identity {
+  gap: 15px;
+  flex: 1;
+  justify-content: flex-start;
+  text-align: left;
+  font-weight: 430;
+}
+button.sk-identity:hover .sk-name {
+  color: #254c99;
+}
+.sk-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  background: #f4f4f5;
+  color: #353740;
+  border-radius: 12px;
+  flex: none;
+}
+.sk-icon svg {
+  width: 21px;
+  height: 21px;
+}
+.sk-desc {
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+  font-size: 14px;
+  color: var(--sk-faint);
+  line-height: 1.55;
+}
+.sk-name {
+  gap: 4px 10px;
+  line-height: 1.4;
+  font-weight: 630;
+  color: var(--sk-ink);
+  font-size: 16px;
+}
+.sk-name small {
+  font-size: 12px;
+  color: #63666f;
+  font-weight: 490;
+  padding: 3px 7px;
+  border: 1px solid #e8e8eb;
+  border-radius: 6px;
+}
+.sk-usage {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 24px;
+}
+.sk-tips {
+  border-radius: 15px;
+  background: #f8f8f9;
+  margin-top: 29px;
+  padding: 23px;
+  display: flex;
+  gap: 16px;
+}
+.sk-tips > svg {
+  width: 22px;
+  height: 22px;
+  color: #444750;
+}
+.sk-tips p {
+  margin: 5px 0 3px;
+}
+.sk-empty {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: clamp(40px, 9cqi, 96px) 0;
+}
+.sk-empty svg {
+  width: 30px;
+  height: 30px;
+  color: #888c94;
+  stroke-width: 1.5;
+  margin-bottom: 6px;
+}
+.sk-empty h3 {
+  font-size: 17px;
+}
+.sk-empty .sk-ghost {
+  margin-top: 8px;
+}
+.sk-error,
+.sk-notice {
+  margin: 13px 0 18px;
+  font-size: 14px;
+  border-radius: 9px;
+  padding: 10px 15px;
+  font-weight: 450;
+  line-height: 1.6;
+}
+.sk-error {
+  background: #fff3f0;
+  color: #9a2f21;
+}
+.sk-notice {
+  background: #eff8f4;
+  color: #176249;
+}
+:is(.sk-notice, .sk-error) button {
+  flex-shrink: 0;
+}
+.sk-field {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 560;
+  min-width: 0;
+  margin: 14px 0;
+}
+.sk-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: #303138;
+  font-size: 14px;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.sk-modal {
+  background: white;
+  color: var(--sk-ink);
+  border: 1px solid #e1e2e6;
+  box-shadow: 0 15px 65px #17171a29;
+  width: min(520px, calc(100vw - 30px));
+  max-width: none;
+  border-radius: 18px;
+  position: fixed;
+  max-height: calc(100dvh - 34px);
+  height: fit-content;
+  overflow: auto;
+  /* Its inset, which a part laid edge to edge (a sticky footer) takes back. */
+  --pad: 28px;
+  padding: var(--pad);
+  overscroll-behavior: contain;
+  margin: auto;
+  scrollbar-width: thin;
+  inset: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.sk-modal.sk-short {
+  width: min(420px, calc(100vw - 30px));
+}
+.sk-modal::backdrop {
+  background: rgb(21 21 23 / 45%);
+  backdrop-filter: blur(3px);
+}
+.sk-modal h2 {
+  margin-right: 27px;
+  font-size: 19px;
+}
+.sk-modal :is(h2, div) + p {
+  margin-top: 8px;
+}
+.sk-modal .sk-field + .sk-muted,
+.sk-modal p + p,
+.sk-modal p + textarea {
+  margin-top: 10px;
+}
+.sk-close {
+  position: absolute;
+  right: 14px;
+  top: 15px;
+}
+.sk-modal-actions {
+  margin-top: 20px;
+  justify-content: flex-end;
+  gap: 9px;
+}
+.sk-modal-actions .copy-control {
+  margin-right: auto;
+}
+.sk-scope {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 14px 0 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--sk-faint);
+}
+.sk-scope dt {
+  font-weight: 560;
+  color: var(--sk-ink);
+}
+.sk-scope dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sk-scope + p {
+  margin-top: 8px;
+}
+.sk-secondary-actions {
+  border-top: 1px solid var(--sk-line);
+  padding-top: 12px;
+  margin-top: 16px;
+  justify-content: flex-start;
+  gap: 2px;
+}
+.sk-secondary-actions .sk-plain {
+  font-size: 13px;
+}
+.sk-switch {
+  display: flex;
+  background: #f2f2f3;
+  border-radius: 10px;
+  padding: 3px;
+  gap: 4px;
+  margin: 14px 0;
+  flex-wrap: wrap;
+}
+.sk-switch button {
+  flex: 1 1 auto;
+  padding: 7px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #5b5e64;
+}
+.sk-switch button[aria-pressed="true"] {
+  background: white;
+  color: #17181b;
+  box-shadow: 0 1px 3px #0002;
+}
+@container studio (max-width:740px) {
+  .sk-line {
+    flex-wrap: wrap;
+    gap: 10px 15px;
+  }
+  .sk-line .sk-identity {
+    flex: 1 1 235px;
+  }
+  .sk-line .sk-actions {
+    margin-left: auto;
+    max-width: 100%;
+  }
+  .sk-nav {
+    gap: 14px;
+    margin-bottom: 23px;
+  }
+  .sk-nav nav {
+    gap: 2px;
+  }
+  .sk-nav nav button {
+    padding: 8px 9px;
+  }
+}
+@container studio (max-width:530px) {
+  .sk-wrap {
+    padding-top: 12px;
+  }
+  .sk-line .sk-identity {
+    flex-basis: 100%;
+  }
+  .sk-line .sk-actions {
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+  .sk-icon {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+  }
+  .sk-identity {
+    gap: 10px;
+  }
+  .sk-tips {
+    padding: 17px;
+    gap: 12px;
+  }
+  .sk-filters {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sk-filters select {
+    max-width: 100%;
+    width: 100%;
+  }
+  .sk-find {
+    flex-basis: 41px;
+  }
+  .sk-intro h2 {
+    font-size: 21px;
+  }
+}
+@media (max-height: 690px), (max-width: 540px) {
+  .sk-modal {
+    --pad: 19px;
+  }
+  .sk-modal-actions {
+    margin-top: 13px;
+  }
+  .sk-modal .sk-field {
+    margin: 11px 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skill-desk * {
+    transition: none;
+  }
+}
+@media print {
+  body:has(.skill-desk[data-print-active="true"] .sk-sheet)
+    :is(
+      .sidebar,
+      .top,
+      .side-panel,
+      .shell-status,
+      .shell-error,
+      .shell-notice,
+      .sk-back,
+      .sk-notice,
+      .sk-error,
+      .workspace > :not(.workspace-body),
+      .workspace-body > :not(.skill-desk),
+      .draft-editor > :not(.form-grid),
+      .draft-editor .form-grid > :not(.preview),
+      .draft-editor .preview > :not(.sk-sheet)
+    ) {
+    display: none !important;
+  }
+  body:has(.skill-desk[data-print-active="true"] .sk-sheet)
+    :is(
+      #app,
+      .shell,
+      .workspace,
+      .workspace-body,
+      .skill-desk,
+      .sk-wrap,
+      .draft-editor,
+      .form-grid,
+      .preview
+    ) {
+    display: block !important;
+    width: auto;
+    max-width: none;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+    container-type: normal;
+    min-height: 0;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+.sk-review-flag {
+  color: #8d5100;
+  font-size: 13px;
+}
+
+.sk-usage .sk-tips {
+  margin: 0;
+  min-width: 0;
+  gap: 12px;
+  padding: 20px;
+}
+.sk-usage .sk-tips svg {
+  flex: none;
+}
+@container studio (max-width:780px) {
+  .sk-usage {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Automation: a wider dialog for a form beside its steps, and an on/off
+   switch. `.sk-switch` above is the segmented choice, not this. */
+.sk-modal.sk-wide {
+  width: min(900px, calc(100vw - 30px));
+}
+/* Beside the docked FACTOR browser, which the native side draws over its
+   pane, a dialog keeps to the page's side of the window. */
+html[data-docked] .sk-modal {
+  right: var(--docked, 0px);
+  width: min(520px, calc(100vw - var(--docked, 0px) - 30px));
+}
+html[data-docked] .sk-modal.sk-short {
+  width: min(420px, calc(100vw - var(--docked, 0px) - 30px));
+}
+html[data-docked] .sk-modal.sk-wide {
+  width: min(900px, calc(100vw - var(--docked, 0px) - 30px));
+}
+.sk-switch button:disabled {
+  opacity: 0.45;
+}
+.sk-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 520;
+  line-height: 1.4;
+  color: #303138;
+  cursor: pointer;
+}
+.skill-desk .sk-toggle input {
+  appearance: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  background: #c6c8cd;
+  transition: background-color 0.15s;
+}
+.sk-toggle input::after {
+  content: "";
+  position: absolute;
+  inset: 2px auto auto 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 2px #0003;
+  transition: transform 0.15s;
+}
+.sk-toggle input:checked {
+  background: #1d1e20;
+}
+.sk-toggle input:checked::after {
+  transform: translateX(14px);
+}
+.sk-toggle input:focus-visible {
+  outline: 2px solid #2156bd;
+  outline-offset: 2px;
+}
+.sk-toggle:has(input:disabled) {
+  color: var(--sk-faint);
+  cursor: default;
+}
+.skill-desk .sk-toggle input:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sk-mark {
+  flex: none;
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+  background: #f1f2f3;
+  color: #5a5d66;
+}
+.sk-mark[data-kind="auto"] {
+  background: #e9f5ef;
+  color: #176249;
+}
+.sk-mark[data-kind="risky"],
+.sk-mark[data-kind="manual"] {
+  background: #fff3dc;
+  color: #7a4a06;
+}
+.sk-intro.sk-next {
+  align-items: flex-end;
+  margin-top: 40px;
+  padding-top: 30px;
+  border-top: 1px solid var(--sk-line);
+}
+.sk-next + .sk-muted {
+  margin-bottom: 8px;
+}
+/* A row's last result, with 결과 보기 on the same line. */
+.sk-last {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+}
+.sk-last .sk-text {
+  min-height: 0;
+  padding: 0;
+  font-size: 13px;
+  border: 0;
+}

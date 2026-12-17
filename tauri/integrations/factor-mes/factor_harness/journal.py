@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import threading
 import time
 from uuid import uuid4
 
@@ -95,6 +96,9 @@ class Journal:
         if not path.is_absolute() or path.is_symlink() or not path.parent.is_dir():
             raise ValueError("private absolute journal path required")
         self.path = path
+        self._writer_lock = threading.Lock()
+        self._writer = None
+        self._process = os.getpid()
         self.clock, self.ttl, self.lease, self.saving = clock, ttl, lease, saving
         if os.name == "posix" and path.parent.stat().st_mode & 0o077:
             raise ValueError("private journal directory required")
@@ -117,16 +121,61 @@ class Journal:
                 time.sleep(0.015 * (attempt+1))
         self.collect()
 
-    def connect(self):
-        db = sqlite3.connect(str(self.path), timeout=3, isolation_level=None)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA synchronous=FULL")
-        db.execute("PRAGMA secure_delete=ON")
-        return db
+    def connect(self, *, serialized=False):
+        db = sqlite3.connect(str(self.path), timeout=3, isolation_level=None,
+                             check_same_thread=not serialized)
+        try:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("PRAGMA secure_delete=ON")
+            return db
+        except BaseException:
+            db.close()
+            raise
+
+    def open_writer(self):
+        # Called by ASGI startup after worker creation. Only the connection
+        # exclusively checked out under _writer_lock may move between threads.
+        if self._process != os.getpid():
+            raise RuntimeError("reopen journal after fork")
+        with self._writer_lock:
+            if self._writer is None and sqlite3.threadsafety:
+                self._writer = self.connect(serialized=True)
+
+    def close_writer(self):
+        with self._writer_lock:
+            db, self._writer = self._writer, None
+            if db is not None:
+                db.close()
+
+    @contextmanager
+    def _connection(self, write):
+        if self._process != os.getpid():
+            raise RuntimeError("reopen journal after fork")
+        if write and self._writer is not None:
+            if not self._writer_lock.acquire(timeout=3):
+                raise sqlite3.OperationalError("journal busy")
+            try:
+                db = self._writer
+                if db is not None:
+                    try:
+                        yield db
+                    except sqlite3.Error:
+                        # A failed connection must not poison future turns.
+                        # Fall back to short-lived handles, without replaying SQL.
+                        self._writer = None
+                        db.close()
+                        raise
+                    return
+            finally:
+                self._writer_lock.release()
+        # Independent readers, standalone journals and late shutdown work.
+        with closing(self.connect()) as db:
+            yield db
 
     @contextmanager
     def transaction(self, write=True):
-        with closing(self.connect()) as db:
+        with self._connection(write) as db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             try:
                 yield db, self.clock()

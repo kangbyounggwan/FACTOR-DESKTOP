@@ -22,6 +22,9 @@ import supabase from "./service-icons/supabase.svg?inline";
 import sentry from "./service-icons/sentry.svg?inline";
 import learn from "./service-icons/learn.png?inline";
 import cloudflare from "./service-icons/cloudflare.svg?inline";
+import claude from "./service-icons/claude.svg?inline";
+import openai from "./service-icons/openai.svg?inline";
+import monogpt from "./service-icons/monogpt.png?inline";
 
 export const serviceIcons: Readonly<Record<string, string>> = Object.freeze({
   production,
@@ -48,4 +51,7 @@ export const serviceIcons: Readonly<Record<string, string>> = Object.freeze({
   sentry,
   learn,
   cloudflare,
+  claude,
+  openai,
+  monogpt,
 });

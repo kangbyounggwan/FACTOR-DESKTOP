@@ -176,6 +176,23 @@ test("bounded calls still accept terminal events, drop unconfirmed work and pres
   assert.equal(closeCalls(request, "uncertain").items[0].state, "uncertain");
   assert.equal(closeCalls(request, "failed").items[0].state, "failed");
   assert.equal(closeCalls(request, "cancelled").items[0].state, "cancelled");
+  const proposal = closeCalls(
+    startLocal(undefined, "factor", "propose_today_task"),
+    "done",
+  );
+  const addition = closeCalls(
+    startLocal(proposal, "builtin", "add_today_task"),
+    "done",
+  );
+  assert.deepEqual(
+    addition.items.map((i) => [i.name, i.state]),
+    [
+      ["propose_today_task", "completed"],
+      ["add_today_task", "completed"],
+    ],
+  );
+  assert.equal(startLocal(addition, "builtin", "add_today_task"), addition);
+  assert.equal(startLocal(addition, "factor", "propose_today_task"), addition);
   assert.equal(
     startLocal(undefined, "field", "seohan_workday", { count: 3 }).items[0]
       .detail,

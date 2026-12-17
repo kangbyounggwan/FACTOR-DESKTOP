@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isTauri } from "@tauri-apps/api/core";
 
+const props = defineProps<{ beforeClose?: () => Promise<boolean> }>();
 const emit = defineEmits<{ failure: [message: string] }>();
 const frame = isTauri() ? getCurrentWindow() : null;
 const maximized = ref(false);
@@ -35,6 +36,8 @@ function refresh() {
 async function control(action: "minimize" | "toggleMaximize" | "close") {
   if (!frame) return;
   try {
+    if (action === "close" && props.beforeClose && !(await props.beforeClose()))
+      return;
     await frame[action]();
     if (action === "toggleMaximize") refresh();
   } catch {

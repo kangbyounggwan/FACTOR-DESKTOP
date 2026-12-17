@@ -11,7 +11,7 @@ import {
 } from "vue";
 import type { LegacyIssues } from "./legacy-cards";
 
-const props = defineProps<{ card: LegacyIssues }>();
+const props = defineProps<{ card: LegacyIssues; hidePhotoNotice?: boolean }>();
 const id = useId();
 const items = computed(() => props.card.items ?? []);
 const more = computed(
@@ -127,7 +127,7 @@ function toggle(index: number) {
           </button>
           <p v-if="item.sub" class="sub">{{ item.sub }}</p>
           <p
-            v-if="!item.photo && !item.photo_full"
+            v-if="!hidePhotoNotice && !item.photo && !item.photo_full"
             class="sub"
             data-testid="issue-photo-unavailable"
           >

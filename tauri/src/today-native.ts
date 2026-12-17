@@ -1,6 +1,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ScheduleSnapshot, TodayServices } from "./today";
 
+import type { TaskRequest, TaskResult } from "./task-sync-core";
+
+export function syncToday(generation: number, input: TaskRequest) {
+  return invoke<TaskResult>("today_sync", { generation, input });
+}
+
 export const todayNative: TodayServices = {
   store(generation, update) {
     return invoke<ScheduleSnapshot>("today_store", {

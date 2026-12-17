@@ -20,10 +20,11 @@ export async function runWorkspace({
   comparisons = false,
   issues = false,
   prior = false,
+  tasks = false,
 }) {
   const evidence = Boolean(graph.at(-1)?.document);
   const out = resolve(
-    issues || prior
+    tasks ? ".cache/login-qa/report" : issues || prior
       ? ".cache/verify084/screens"
       : comparisons
         ? ".cache/verify077/comparisons"
@@ -32,8 +33,11 @@ export async function runWorkspace({
           : ".cache/pc075-journey",
   );
   mkdirSync(out, { recursive: true });
-  assert.equal(cfg.identifier, "kr.io.factor.workspace.seohan.pc");
-  if (!evidence && !issues && !prior)
+  if(tasks || comparisons || evidence)
+    assert.ok(["kr.io.factor.workspace.seohan.verify","kr.io.factor.workspace.seohan.pc"].includes(cfg.identifier))
+  else assert.equal(cfg.identifier, "kr.io.factor.workspace.seohan.pc");
+  if (prior || issues) assert.equal(cfg.chat, "http://127.0.0.1:8765/chat-api", "Use desktop:seohan-local for field-only answer review");
+  if (!evidence && !issues && !prior && !tasks)
     assert.equal(graph[0].question, "오늘 불량라인정리");
   const shell = await ctx.newPage();
   const id = (k) => shell.getByTestId(k);
@@ -178,10 +182,19 @@ export async function runWorkspace({
         q.calls.push(cmd);
         if (cmd === "issue_photo" && window.mockIssuePhoto)
           return window.mockIssuePhoto(args);
+        if (cmd === "factor_boot")
+          return {
+            options: { providers: [], emailEnabled: true, signupEnabled: true },
+            account: {email:"tester@example.invalid",provider:"email",generation:1},
+          };
+        if (cmd === "factor_pulse") return;
         if (cmd === "workspace")
           return { ...p, approved: [], policyStatus: "missing" };
         if (cmd === "plugin:window|is_maximized") return false;
-        if (cmd === "today_store") return { revision: "0", items: [] };
+        if (cmd === "today_store") {
+          if(args.update) q.saved=args.update.items;
+          return { revision: "0", items: q.saved || [] };
+        }
         if (cmd === "subscribe_report") {
           q.sink = args.sink;
           q.sink.onmessage({
@@ -269,6 +282,11 @@ export async function runWorkspace({
   await shot("home");
   await composer.fill(graph[0].question);
   await composer.press("Enter");
+  await expect(id("report-viewport")).toHaveCount(0);
+  assert.equal(sent.length, 0);
+  await id("settings").click();
+  await id("settings-plugins").click();
+  await id("register-report").click();
   await expect(id("report-viewport")).toBeVisible();
   assert.equal(sent.length, 0);
   await report.goto("https://tauri.localhost/history");
@@ -276,7 +294,8 @@ export async function runWorkspace({
   await report.locator("input[type=password]").fill("fixture");
   await report.locator("button[type=submit]").click();
   await report.waitForURL("**/history");
-  await expect(id("approval")).toBeVisible();
+  await expect(id("connected-report")).toBeVisible();
+  await expect(id("approval")).toHaveCount(0);
   assert.equal(sent.length, 0);
   await report.evaluate(() =>
     window.dispatchEvent(
@@ -290,7 +309,30 @@ export async function runWorkspace({
     await report.evaluate(() => {
       window.offline.hold = true;
     });
-  await id("approval").getByRole("button", { name: "질문 전송 확인" }).click();
+  await id("settings-close").click();
+  await id("chat-source").click();
+  await id("chat-source-report").click();
+  await composer.fill(graph[0].question);
+  await composer.press("Enter");
+  if (tasks) {
+    const card=id("task-action");
+    await expect(card).toHaveAttribute("data-status","proposed");
+    await expect(card).toContainText("품질 회의 준비");
+    assert.equal(received.length,1);
+    assert.deepEqual(JSON.parse(received[0].preview).task,graph[0].frames[1].payload.task);
+    assert.equal(await shell.evaluate(()=>q.saved),undefined);
+    await shot("01-confirm");
+    await id("task-add").click();
+    await expect(card).toHaveAttribute("data-status","added");
+    await expect(id("todo-row")).toContainText("품질 회의 준비");
+    assert.equal(await shell.evaluate(()=>q.saved.length),1);
+    assert.equal(sent.length,1);
+    assert.deepEqual(faults,[]);
+    assert.deepEqual(await report.evaluate(()=>offline.errors),[]);
+    await shot("02-in-list");
+    console.log("PASS SSE card, sealed report receipt, click required, local LangGraph insertion, no extra submission");
+    return;
+  }
   if (issues || evidence || prior) {
     await (
       prior
@@ -457,7 +499,7 @@ export async function runWorkspace({
   await shell.keyboard.press("ArrowDown");
   await expect(id("settings-account")).toBeFocused();
   await shell.keyboard.press("Enter");
-  await expect(id("account-status")).toHaveText("리포트에 로그인됨");
+  await expect(id("account-status")).toHaveText("연결됨");
   await expect(id("account-details")).toContainText("재연결");
   await expect(id("account-details")).toContainText("연결됨");
   await expect(id("account-group-reauth")).toContainText("Figma");
@@ -655,7 +697,7 @@ export async function runWorkspace({
     }),
   );
   await id("settings-account").click();
-  await expect(id("account-action")).toHaveText("사번 로그인");
+  await expect(id("account-action")).toHaveText("등록 화면 열기");
   await expect(id("tool-activity")).toHaveCount(0);
   await shot("signed-out");
   assert.deepEqual(faults, []);

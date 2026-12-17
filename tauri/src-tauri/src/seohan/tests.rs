@@ -9,6 +9,37 @@ fn entry() -> Entry {
 fn call(name: &str, args: Value) -> Call {
     serde_json::from_value(json!({"name":name,"arguments":args})).unwrap()
 }
+#[tokio::test]
+async fn registration_requires_consent_before_oauth_and_rechecks_after_the_decision() {
+    let connection = Connection::default();
+    let client = reqwest::Client::new();
+    let e = entry();
+    let session = &connection;
+    for (i, denied) in [true, false].into_iter().enumerate() {
+        let request = mcp::register(format!("gateway-registration-{i}")).unwrap();
+        let result = connection
+            .register(
+                &request,
+                &client,
+                (&e, [7; 32]),
+                || Ok(()),
+                |disclosure| async move {
+                    assert!(disclosure.contains("https://sample.invalid/api/chat/seohan-mcp"));
+                    assert!(disclosure.contains("https://login.invalid"));
+                    assert!(disclosure.contains("지표 목록, 월별 지표, 계산 근거"));
+                    if denied {
+                        return Err("cancel".to_owned());
+                    }
+                    session.clear();
+                    Ok(())
+                },
+                |_| panic!("an unapproved or stale registration opened a browser"),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(connection.serial(&[7; 32]).is_err());
+    }
+}
 #[test]
 fn only_the_pinned_approved_pilot_and_exact_arguments_are_usable() {
     let e = entry();
@@ -57,6 +88,13 @@ fn only_the_pinned_approved_pilot_and_exact_arguments_are_usable() {
     p.approved.pop();
     p.track = "cloud".into();
     assert!(approved(&p, &e.server, &c).is_err());
+    p.managed_companies = true;
+    assert!(approved(&p, &e.server, &c).is_err());
+    p.policy_expires_at = Some(4_102_444_800);
+    assert!(approved(&p, &e.server, &c).is_ok());
+    assert!(p.authorize(&e.server).is_err());
+    p.policy_status = "expired".into();
+    assert!(approved(&p, &e.server, &c).is_err());
 }
 
 #[test]
@@ -87,7 +125,12 @@ async fn https_chat_adapter() {
     let input: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
     let envelope = input["policy"].as_str().unwrap();
     let key = input["key"].as_str().unwrap();
-    let profile = crate::policy::verified_fixture(envelope.as_bytes(), key).unwrap();
+    let track = input["track"].as_str().unwrap();
+    assert!(matches!(track, "cloud" | "seohan"));
+    let verify = || crate::policy::verified_test_policy(envelope.as_bytes(), key, track).unwrap();
+    let other = if track == "cloud" { "seohan" } else { "cloud" };
+    assert!(crate::policy::verified_test_policy(envelope.as_bytes(), key, other).is_err());
+    let profile = verify();
     assert_eq!(profile.approved.len(), 1);
     let cert = reqwest::Certificate::from_pem(input["ca"].as_str().unwrap().as_bytes()).unwrap();
     let client = reqwest::Client::builder()
@@ -103,6 +146,7 @@ async fn https_chat_adapter() {
         io::stdout().flush().unwrap();
     };
     emit(json!({"profile":profile}));
+    let connection = Connection::default();
     for line in lines {
         let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
         if req["quit"] == true {
@@ -128,52 +172,90 @@ async fn https_chat_adapter() {
             emit(json!({"checked":true}));
             continue;
         }
+        let p = verify();
+        let (entry, auth) = approved_entry(&p, &server).unwrap();
+        let binding = registration::key(&p, &server, 1).unwrap();
+        if req["action"] == "status" || req["action"] == "disconnect" {
+            if req["action"] == "disconnect" {
+                connection.clear();
+            }
+            emit(json!({"connected":connection.serial(&binding).is_ok()}));
+            continue;
+        }
+        let request = mcp::register(req["requestId"].as_str().unwrap().into()).unwrap();
+        if req["action"] == "register" {
+            let Server::Http { url } = &server else {
+                panic!("expected TLS")
+            };
+            assert!(url.starts_with("https://127.0.0.1:"));
+            assert!(auth.issuer.starts_with("https://127.0.0.1:"));
+            let browser = client.clone();
+            let expected = format!("http://127.0.0.1:{}/factor/seohan/callback?", auth.port);
+            // Production registration with a local browser stub, mock issuer, and
+            // the signed test server. Only status crosses the simulated IPC.
+            let allow = req["denyReadScope"] != true;
+            let registration = connection.register(
+                &request,
+                &client,
+                (entry, binding),
+                || Ok(()),
+                |message| async move {
+                    assert!(message.contains(url) && message.contains("추가 확인 없이"));
+                    if !allow {
+                        return Err("조회 허용을 취소했습니다.".into());
+                    }
+                    Ok(())
+                },
+                move |address| {
+                    tokio::spawn(async move {
+                        let auth_response = browser.get(address).send().await.unwrap();
+                        assert_eq!(auth_response.status(), 302);
+                        let loc = auth_response.headers()["location"].to_str().unwrap();
+                        assert!(loc.starts_with(&expected));
+                        let callback = reqwest::Client::builder()
+                            .no_proxy()
+                            .redirect(reqwest::redirect::Policy::none())
+                            .build()
+                            .unwrap()
+                            .get(loc)
+                            .send()
+                            .await
+                            .unwrap();
+                        assert!(callback.status() == 200 || callback.status() == 400);
+                    });
+                    Ok(())
+                },
+            );
+            match tokio::time::timeout(Duration::from_secs(18), registration)
+                .await
+                .expect("loopback registration timeout")
+            {
+                Ok(connected) => emit(json!({"connected":connected})),
+                Err(error) => emit(json!({"error":error,"connected":false})),
+            }
+            continue;
+        }
         let call: Call = serde_json::from_value(req["call"].clone()).unwrap();
         let login: OAuth = serde_json::from_value(req["login"].clone()).unwrap();
-        let p = crate::policy::verified_fixture(envelope.as_bytes(), key).unwrap();
-        let auth = approved(&p, &server, &call).unwrap();
-        assert_eq!(auth, login);
-        let Server::Http { url } = &server else {
-            panic!("expected TLS")
-        };
-        assert!(url.starts_with("https://127.0.0.1:"));
-        assert!(auth.issuer.starts_with("https://127.0.0.1:"));
-        let request = mcp::register(req["requestId"].as_str().unwrap().into()).unwrap();
-        let browser = client.clone();
-        let expected = format!("http://127.0.0.1:{}/factor/seohan/callback?", auth.port);
-        // The fixture only redirects to our own listener. No system browser, employee
-        // account, real consent or Windows approval dialog is used by this adapter.
-        let token = tokio::time::timeout(
-            Duration::from_secs(12),
-            request.login(auth::authorize(&client, url, &auth, move |address| {
-                tokio::spawn(async move {
-                    let auth_response = browser.get(address).send().await.unwrap();
-                    assert_eq!(auth_response.status(), 302);
-                    let loc = auth_response.headers()["location"].to_str().unwrap();
-                    assert!(loc.starts_with(&expected));
-                    let callback = reqwest::Client::builder()
-                        .no_proxy()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
-                        .unwrap()
-                        .get(loc)
-                        .send()
-                        .await
-                        .unwrap();
-                    assert!(callback.status() == 200 || callback.status() == 400);
-                });
-                Ok(())
-            })),
-        )
-        .await
-        .expect("loopback login timeout");
-        let result = match token {
-            Ok(bearer) => {
+        assert_eq!(approved(&p, &server, &call).unwrap(), login);
+        let result = match connection.token(&binding) {
+            Ok((serial, bearer)) => {
                 request
-                    .run_seohan(client.clone(), server, call, bearer, || {})
+                    .run_seohan(
+                        client.clone(),
+                        server,
+                        call,
+                        bearer,
+                        &|| {
+                            (connection.serial(&binding)? == serial)
+                                .then_some(())
+                                .ok_or_else(|| INVALID.to_owned())
+                        },
+                        || {},
+                    )
                     .await
             }
-            Err(err) => Err(err),
+            Err(error) => Err(error),
         };
         match result {
             Ok(data) => emit(json!({"reply":data})),

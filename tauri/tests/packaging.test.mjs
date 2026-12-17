@@ -7,9 +7,23 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
   verifyManifest, sha256, revision, sourceFingerprint, verifyDependencies, verifySource, tar, versions, releaseVersion,
-  verifyReportAuth,
+  verifyReportAuth, desktopTarget,
   outputNames, gitState, acquireBuildLock, buildEnvironment, distFingerprint, installArguments, generated,
 } from '../scripts/report.mjs'
+
+test('Cargo reuses dependencies between releases but isolates local, field and production variants', () => {
+  const track = 'cloud'
+  const local = { track, factorLocal: true }
+  const first = desktopTarget({ ...local, version: '1.0.0' })
+  assert.equal(first, desktopTarget({ ...local, version: '1.0.1' }))
+  assert.notEqual(first, desktopTarget(local, 'another-workspace'))
+  assert.equal(new Set([
+    first, desktopTarget({ track }), desktopTarget({ track: 'seohan' }),
+    desktopTarget({ track: 'seohan', verify: true }),
+    desktopTarget({ track: 'seohan', verify: true, field: true })
+  ]).size, 5)
+  assert.throws(() => desktopTarget({ track: '../unknown' }))
+})
 
 test('the report auth check accepts minifier identifiers but rejects mixed, anonymous and unrelated variables', () => {
   const live = 'const $v="groupware",Or=$v==="groupware",zr="factor-report.session";'

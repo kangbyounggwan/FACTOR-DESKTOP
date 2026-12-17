@@ -62,6 +62,7 @@ pub fn endpoints(p: &Profile) -> Result<Endpoints, String> {
 }
 
 pub(crate) fn authorized(w: &Webview) -> Result<(), String> {
+    w.state::<crate::factor_auth::Accounts>().generation()?;
     let url = w.url().map_err(|_| CLOSED)?;
     if w.label() != "report"
         || w.window().label() != "workspace"

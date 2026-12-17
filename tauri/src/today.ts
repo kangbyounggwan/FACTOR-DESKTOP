@@ -5,6 +5,8 @@ export type Todo = {
   title: string;
   time: string;
   daily: boolean;
+  // A future, date-only commitment remains durable on its due day.
+  dated?: boolean;
   firstOn: string;
   completedOn: string;
   dismissedOn: string;
@@ -13,7 +15,9 @@ export type Todo = {
 
 export type ScheduleSnapshot = { revision: string; items: Todo[] };
 export type TodayServices = {
-  // null = Windows user before sign-in. Only native code knows the storage key.
+  // Native code resolves an opaque login generation to the account partition.
+  scopeLabel?: () => string;
+  createId?: () => string;
   store: (
     generation: number | null,
     update?: ScheduleSnapshot,
@@ -29,6 +33,15 @@ export const taskTitle = (input: string) => input.replace(/\s+/gu, " ").trim();
 export const dayOf = (d: Date) =>
   [d.getFullYear(), two(d.getMonth() + 1), two(d.getDate())].join("-");
 const clockOf = (d: Date) => two(d.getHours()) + ":" + two(d.getMinutes());
+// The scheduler operates at minute precision in the user's local calendar.
+// A task in the current minute should still produce its normal reminder.
+export function pastSlot(date: string, time: string, now: Date) {
+  const day = dayOf(now);
+  return (
+    (date || day) < day ||
+    ((!date || date === day) && !!time && time < clockOf(now))
+  );
+}
 const timePattern = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 const minute = 60000;
 function nextDay(d: Date) {
@@ -37,36 +50,103 @@ function nextDay(d: Date) {
   return dayOf(next);
 }
 
+export function validDate(value: string) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(value)) return false;
+  const atNoon = new Date(value + "T12:00:00");
+  return atNoon.getFullYear() > 0 && dayOf(atNoon) === value;
+}
+function stored(t: Todo) {
+  return !!(t.daily || t.time || t.dated);
+}
+export function findOccurrence(
+  items: Todo[],
+  input: string,
+  time: string,
+  date: string,
+  daily: boolean,
+  ignoreId?: string,
+) {
+  const title = taskTitle(input).normalize("NFC");
+  return items.find(
+    (t) =>
+      t.id !== ignoreId &&
+      t.time === time &&
+      t.title.normalize("NFC") === title &&
+      (!date ||
+        (t.daily && daily) ||
+        t.firstOn === date ||
+        (t.daily && t.firstOn < date) ||
+        (daily && t.firstOn > date)),
+  );
+}
 export function titleError(
   items: Todo[],
   text: string,
   ignoreId?: string,
   time = "",
+  firstOn = "",
+  daily = false,
 ) {
   const title = taskTitle(text);
   if (!title) return "할 일을 입력하세요.";
   if (title.length > maxTitle) return "160자 이내로 줄여 주세요.";
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(title))
-    return "제목에서 특수 제어 문자를 지워 주세요.";
   if (
-    items.some(
-      (t) =>
-        t.id !== ignoreId &&
-        t.time === time &&
-        t.title.normalize("NFC") === title.normalize("NFC"),
+    /[\p{Cc}\p{Cs}\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/u.test(
+      title,
     )
   )
+    return "제목에서 특수 제어 문자를 지워 주세요.";
+  if (findOccurrence(items, text, time, firstOn, daily, ignoreId))
     return "이미 목록에 있는 할 일입니다.";
   if (!ignoreId && items.length >= maxItems)
     return "할 일은 100개까지 담을 수 있습니다.";
   return "";
 }
 
-export function useToday(io?: TodayServices) {
+// Only explicit user actions are reported. Server sync, reload and clock
+// changes must not appear as actions in a recording.
+export function useToday(
+  io?: TodayServices,
+  account?: number,
+  onTask?: (action: "add" | "edit" | "done" | "restore" | "remove") => void,
+) {
+  // While paired, the FACTOR list is a separate namespace. Nothing from
+  // the other account goes into the old PC/employee store, including untimed
+  // tasks that were previously session-only. Restore that store on unlink.
+  const shared = ref(false);
+  let privateSession: Todo[] = [];
+  let notifyShared: (() => void) | undefined;
+  function useShared(rows: Todo[], notify: () => void) {
+    if (!shared.value) {
+      privateSession = items.value
+        .filter((t) => !stored(t))
+        .map((t) => ({ ...t }));
+      clearScope();
+      shared.value = true;
+    }
+    notifyShared = notify;
+    const date = dayOf(new Date());
+    items.value = rows
+      .filter((row) => row.daily || !row.completedOn || row.completedOn >= date)
+      .map((row) => ({
+        ...row,
+        completedOn: row.daily && row.completedOn < date ? "" : row.completedOn,
+      }));
+    syncClock();
+  }
+  async function leaveShared() {
+    if (!shared.value) return;
+    shared.value = false;
+    notifyShared = undefined;
+    items.value = privateSession;
+    privateSession = [];
+    await activate(generation.value);
+  }
   const now = ref(new Date());
   const items = ref<Todo[]>([]);
   const draft = ref("");
   const draftTime = ref("");
+  const draftDate = ref("");
   const draftDaily = ref(false);
   const day = computed(() => dayOf(now.value));
   const dateLabel = computed(() =>
@@ -77,8 +157,14 @@ export function useToday(io?: TodayServices) {
     }),
   );
   const generation = ref<number | null>(null);
-  const scopeLabel = computed(() =>
-    generation.value === null ? "Windows 계정" : "로그인 계정",
+  const scopeLabel = computed(
+    () =>
+      io?.scopeLabel?.() ??
+      (account !== undefined
+        ? "FACTOR 계정"
+        : generation.value === null
+          ? "Windows 계정"
+          : "로그인 계정"),
   );
   const storageIssue = ref("");
   const loading = ref(false);
@@ -114,15 +200,33 @@ export function useToday(io?: TodayServices) {
     return !t.completedOn && dueAt(t) <= now.value.getTime();
   }
   function when(t: Todo) {
-    if (!t.time || t.completedOn) return "";
+    if (t.completedOn)
+      return !t.daily && t.firstOn < day.value
+        ? t.firstOn.startsWith(day.value.slice(0, 4))
+          ? t.firstOn.slice(5).replace("-", "/")
+          : t.firstOn
+        : "";
+    if (!t.time) {
+      if (t.firstOn === day.value) return "";
+      if (t.firstOn === nextDay(now.value)) return "내일";
+      return (
+        (t.firstOn.startsWith(day.value.slice(0, 4))
+          ? t.firstOn.slice(5).replace("-", "/")
+          : t.firstOn) + (t.firstOn < day.value ? " 지남" : "")
+      );
+    }
     const due = dueAt(t);
     if (t.snoozeUntil && due === t.snoozeUntil && due > now.value.getTime())
       return clockOf(new Date(due)) + " 다시 알림";
     const date = dayOf(new Date(due));
     if (date > day.value)
       return date === nextDay(now.value)
-        ? "내일 시작"
-        : date.slice(5).replace("-", "/");
+        ? t.daily
+          ? "내일 시작"
+          : "내일"
+        : date.startsWith(day.value.slice(0, 4))
+          ? date.slice(5).replace("-", "/")
+          : date;
     if (date < day.value) return date.slice(5).replace("-", "/") + " 지남";
     const delta =
       Math.floor(due / minute) - Math.floor(now.value.getTime() / minute);
@@ -140,7 +244,11 @@ export function useToday(io?: TodayServices) {
   const pending = computed(() =>
     items.value
       .filter((t) => !t.completedOn)
-      .sort((a, b) => dueAt(a) - dueAt(b)),
+      .sort((a, b) => {
+        const order = (t: Todo) =>
+          t.time ? dueAt(t) : new Date(dueDay(t) + "T23:59:59").getTime();
+        return order(a) - order(b);
+      }),
   );
   const alerts = computed(() =>
     pending.value.filter(
@@ -169,6 +277,13 @@ export function useToday(io?: TodayServices) {
     const prev = day.value;
     now.value = new Date();
     if (day.value !== prev) {
+      const pruned = items.value.some(
+        (t) =>
+          !t.daily &&
+          stored(t) &&
+          !!t.completedOn &&
+          t.completedOn !== day.value,
+      );
       items.value = items.value.filter(
         (t) => t.daily || !t.completedOn || t.completedOn === day.value,
       );
@@ -176,10 +291,15 @@ export function useToday(io?: TodayServices) {
         if (t.daily && t.completedOn && t.completedOn !== day.value)
           t.completedOn = "";
       notified.clear();
+      if (shared.value) notifyShared?.();
+      else if (pruned && io && revision !== undefined) {
+        dirty = true;
+        void flush();
+      }
     }
     announce();
   }
-  // Only daily rows cross IPC. Keep one write in flight and coalesce rapid
+  // Only scheduled rows cross IPC. Keep one write in flight and coalesce rapid
   // edits. A late load/save from an old identity can never populate a new one.
   async function flush() {
     if (!io || !dirty || saving.value || revision === undefined || conflict)
@@ -192,7 +312,7 @@ export function useToday(io?: TodayServices) {
         dirty = false;
         const update = {
           revision,
-          items: items.value.filter((t) => t.daily).map((t) => ({ ...t })),
+          items: items.value.filter(stored).map((t) => ({ ...t })),
         };
         const result = await io.store(generation.value, update);
         if (ticket !== epoch) return;
@@ -204,14 +324,19 @@ export function useToday(io?: TodayServices) {
       conflict = String(error).includes("TODAY_CONFLICT");
       storageIssue.value = conflict
         ? "다른 창에서 일정이 바뀌었습니다. 다시 시도하면 이 창의 미저장 변경을 버리고 최신 일정을 불러옵니다."
-        : "반복 일정을 저장하지 못했습니다. 창을 닫기 전에 다시 시도하세요.";
+        : "일정을 저장하지 못했습니다. 창을 닫기 전에 다시 시도하세요.";
     } finally {
       if (ticket === epoch) saving.value = false;
     }
   }
-  function changed(daily: boolean) {
+  function changed(persist: boolean) {
+    if (shared.value) {
+      announce();
+      notifyShared?.();
+      return;
+    }
     announce();
-    if (daily && io) {
+    if (persist && io) {
       dirty = true;
       void flush();
     }
@@ -225,11 +350,12 @@ export function useToday(io?: TodayServices) {
     storageIssue.value = "";
     notified.clear();
   }
-  async function activate(scope: number | null) {
+  async function activate(scope: number | null, refresh = false) {
+    if (shared.value) return;
     clearScope();
     generation.value = scope;
-    items.value = items.value.filter((t) => !t.daily);
-    draftDaily.value = false;
+    items.value = items.value.filter((t) => !stored(t));
+    if (!refresh) draftDaily.value = false;
     syncClock();
     if (!io || !alive) return;
     const ticket = epoch;
@@ -240,17 +366,26 @@ export function useToday(io?: TodayServices) {
       revision = loaded.revision;
       syncClock();
       for (const entry of loaded.items) {
+        if (
+          !entry.daily &&
+          entry.completedOn &&
+          entry.completedOn !== day.value
+        ) {
+          dirty = true;
+          continue;
+        }
         items.value.push({
           ...entry,
           completedOn: entry.completedOn === day.value ? day.value : "",
         });
       }
       announce();
+      if (dirty) void flush();
     } catch (error) {
       if (ticket === epoch)
         storageIssue.value = String(error).includes("TODAY_IDENTITY")
-          ? "계정을 확인하지 못했습니다. 다시 로그인해야 반복 일정을 사용할 수 있습니다."
-          : "반복 일정을 불러오지 못했습니다. 한 번만 할 일은 계속 쓸 수 있습니다.";
+          ? "계정을 확인하지 못했습니다. 다시 로그인해야 일정을 사용할 수 있습니다."
+          : "일정을 불러오지 못했습니다. 시간 없는 오늘 할 일은 이 창에서 계속 쓸 수 있습니다.";
     } finally {
       if (ticket === epoch) loading.value = false;
     }
@@ -260,16 +395,19 @@ export function useToday(io?: TodayServices) {
     return flush();
   }
   function reset() {
+    shared.value = false;
+    privateSession = [];
+    notifyShared = undefined;
     clearScope();
     generation.value = null;
     items.value = [];
-    draft.value = draftTime.value = "";
+    draft.value = draftTime.value = draftDate.value = "";
     draftDaily.value = false;
   }
   let timer: ReturnType<typeof setInterval> | undefined;
   let stopClock: (() => void) | undefined;
   onMounted(() => {
-    void activate(null);
+    void activate(account ?? null);
     timer = setInterval(syncClock, 15000);
     stopClock = io?.watchClock?.(syncClock);
     window.addEventListener("focus", syncClock);
@@ -286,71 +424,116 @@ export function useToday(io?: TodayServices) {
     window.removeEventListener("pageshow", syncClock);
     document.removeEventListener("visibilitychange", syncClock);
   });
-  function invalidTime(time: string, daily: boolean) {
+  function invalidTime(
+    time: string,
+    daily: boolean,
+    date: string,
+    record = false,
+  ) {
     if (daily && !time) return "매일 반복할 시간을 지정하세요.";
     if (time && !timePattern.test(time))
       return "시간은 00:00부터 23:59까지 입력하세요.";
-    if (daily && loading.value) return "반복 일정을 불러오는 중입니다.";
-    if (daily && io && (revision === undefined || conflict))
-      return "반복 일정을 먼저 다시 불러오세요.";
+    if (date && !validDate(date)) return "날짜를 확인하세요.";
+    if (record && (daily || !pastSlot(date, time, now.value)))
+      return "지난 일회성 일정만 완료로 기록할 수 있습니다.";
+    if (!record && date && date < day.value)
+      return "지난 날짜는 완료한 일정으로 기록해 주세요.";
+    const persist = !!(record || daily || time || (date && date > day.value));
+    if (persist && loading.value) return "일정을 불러오는 중입니다.";
+    if (!shared.value && persist && io && (revision === undefined || conflict))
+      return "일정을 먼저 다시 불러오세요.";
     return "";
   }
-  function schedule(time: string, daily: boolean) {
-    const firstOn =
-      daily && time < clockOf(now.value) ? nextDay(now.value) : day.value;
-    return { time, daily, firstOn, dismissedOn: "", snoozeUntil: 0 };
+  function schedule(time: string, daily: boolean, date = "", record = false) {
+    const next =
+      daily && time < clockOf(now.value) && (!date || date === day.value);
+    const firstOn = next ? nextDay(now.value) : date || day.value;
+    return {
+      time,
+      daily,
+      firstOn,
+      dated: firstOn !== day.value && !daily,
+      dismissedOn: record && time ? firstOn : "",
+      snoozeUntil: 0,
+    };
   }
-  function add(text: string, time = "", daily = false) {
+  function add(
+    text: string,
+    time = "",
+    daily = false,
+    date = "",
+    record = false,
+  ) {
     syncClock();
+    const slot = schedule(time, daily, date, record);
     const issue =
-      titleError(items.value, text, undefined, time) ||
-      invalidTime(time, daily);
+      titleError(items.value, text, undefined, time, slot.firstOn, daily) ||
+      invalidTime(time, daily, date, record);
     if (issue) return issue;
     items.value.unshift({
-      id: crypto.randomUUID(),
+      id: io?.createId?.() ?? crypto.randomUUID(),
       title: taskTitle(text),
-      completedOn: "",
-      ...schedule(time, daily),
+      // Publish one complete row. Adding first then toggling would briefly
+      // ring an overdue alarm and could sync an incomplete copy.
+      completedOn: record ? day.value : "",
+      ...slot,
     });
-    changed(daily);
+    changed(stored(items.value[0]));
+    onTask?.("add");
     return "";
   }
-  function rename(id: string, text: string, time?: string, daily?: boolean) {
+  function rename(
+    id: string,
+    text: string,
+    time?: string,
+    daily?: boolean,
+    date?: string,
+  ) {
     syncClock();
     const item = items.value.find((t) => t.id === id);
     if (!item) return "할 일을 찾을 수 없습니다.";
     time ??= item.time;
     daily ??= item.daily;
+    const moved =
+      item.time !== time || item.daily !== daily || date !== undefined;
+    const start =
+      date ?? (item.daily && item.firstOn <= day.value ? "" : item.firstOn);
+    const record = moved && !daily && pastSlot(start, time, now.value);
+    const slot = moved ? schedule(time, daily, start, record) : item;
     const issue =
-      titleError(items.value, text, id, time) || invalidTime(time, daily);
+      titleError(items.value, text, id, time, slot.firstOn, daily) ||
+      invalidTime(time, daily, moved ? start : "", record);
     if (issue) return issue;
-    const persist = daily || item.daily;
+    const persist = stored(item);
     item.title = taskTitle(text);
-    if (item.time !== time || item.daily !== daily) {
-      Object.assign(item, schedule(time, daily));
-      if (item.firstOn > day.value) item.completedOn = "";
+    if (moved) {
+      Object.assign(item, slot);
+      item.completedOn = record ? day.value : "";
       notified.delete(id);
     }
-    changed(persist);
+    changed(persist || stored(item));
+    onTask?.("edit");
     return "";
   }
   function toggle(id: string) {
     syncClock();
     const item = items.value.find((t) => t.id === id);
-    if (!item || (item.daily && item.firstOn > day.value)) return;
+    if (!item || item.firstOn > day.value) return;
     item.completedOn = item.completedOn ? "" : day.value;
     if (item.completedOn) {
       item.snoozeUntil = 0;
       if (item.time && item.firstOn <= day.value)
         item.dismissedOn = dueDay(item);
     } else if (dueAt(item) > now.value.getTime()) item.dismissedOn = "";
-    changed(item.daily);
+    changed(stored(item));
+    onTask?.(item.completedOn ? "done" : "restore");
   }
   function remove(id: string) {
     const item = items.value.find((t) => t.id === id);
     if (!item) return;
     items.value = items.value.filter((t) => t.id !== id);
-    changed(item.daily);
+    changed(stored(item));
+    onTask?.("remove");
   }
   function completeAlert(id: string) {
     syncClock();
@@ -372,9 +555,13 @@ export function useToday(io?: TodayServices) {
     if (!t) return;
     if (!t.snoozeUntil || dueAt(t) !== t.snoozeUntil) t.dismissedOn = dueDay(t);
     t.snoozeUntil = later ? now.value.getTime() + 10 * minute : 0;
-    changed(t.daily);
+    changed(stored(t));
   }
   return {
+    now,
+    shared,
+    useShared,
+    leaveShared,
     items,
     pending,
     completed,
@@ -382,6 +569,7 @@ export function useToday(io?: TodayServices) {
     dateLabel,
     day,
     draftTime,
+    draftDate,
     draftDaily,
     alerts,
     completeAlert,
@@ -392,6 +580,17 @@ export function useToday(io?: TodayServices) {
     loading,
     saving,
     retry,
+    refresh: () => {
+      if (
+        !dirty &&
+        !conflict &&
+        !loading.value &&
+        !saving.value &&
+        alive &&
+        !shared.value
+      )
+        return activate(generation.value, true);
+    },
     add,
     rename,
     toggle,

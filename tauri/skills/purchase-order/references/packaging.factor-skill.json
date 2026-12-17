@@ -1,0 +1,101 @@
+{
+  "format": "factor.skill.v1",
+  "definition": {
+    "name": "포장재 발주 연습",
+    "dept": "구매팀",
+    "purpose": "포장재 견적과 재고를 확인한 뒤 거래처와 수량을 바꿔 초안을 준비합니다. 검토 금액과 주문 단위는 연습용입니다.",
+    "kind": "purchase",
+    "systems": [
+      "구매 요청서",
+      "견적서",
+      "ERP"
+    ],
+    "terms": [
+      "포장재",
+      "재고",
+      "재발주",
+      "납기",
+      "최소 주문량"
+    ],
+    "fields": [
+      {
+        "key": "vendor",
+        "label": "업체명",
+        "required": true
+      },
+      {
+        "key": "item",
+        "label": "품목·규격",
+        "required": true
+      },
+      {
+        "key": "quantity",
+        "label": "수량",
+        "required": true
+      },
+      {
+        "key": "unit",
+        "label": "단위",
+        "required": true
+      },
+      {
+        "key": "price",
+        "label": "단가(원)",
+        "required": false
+      },
+      {
+        "key": "delivery",
+        "label": "납기일",
+        "required": false
+      },
+      {
+        "key": "place",
+        "label": "납품 장소",
+        "required": false
+      },
+      {
+        "key": "memo",
+        "label": "요청 사항",
+        "required": false
+      }
+    ],
+    "steps": [
+      {
+        "action": "구매 요청 품번과 현재고를 대조합니다",
+        "reason": "이미 주문한 입고 예정분이 있으면 구매 담당자와 중복 발주 여부를 확인합니다.",
+        "from": "template",
+        "at": null
+      },
+      {
+        "action": "공급사와 최근 견적을 확인합니다",
+        "reason": "업체가 달라지면 이전 단가를 지우고 새 견적과 유효기간을 검토합니다.",
+        "from": "template",
+        "at": null
+      },
+      {
+        "action": "수량과 포장 단위를 대조합니다",
+        "reason": "최소 주문량 미만이거나 포장 배수가 맞지 않으면 낱개 공급 가능 여부를 먼저 문의합니다. 수량을 임의로 올리지 않습니다.",
+        "from": "template",
+        "at": null
+      },
+      {
+        "action": "납품일과 입고 장소를 확인합니다",
+        "reason": "이전 발주의 납기일이 지났다면 새로운 생산 투입일과 입고 일정을 확인합니다.",
+        "from": "template",
+        "at": null
+      },
+      {
+        "action": "초안 금액을 검산합니다",
+        "reason": "금액이 별도 검토 기준 이상이면 구매 담당자와 확인합니다. 발주서는 초안으로 남깁니다.",
+        "from": "template",
+        "at": null
+      }
+    ],
+    "orderRules": {
+      "unit": "개",
+      "minimum": 100,
+      "pack": 50,
+      "reviewAt": 500000
+    }
+  }
+}

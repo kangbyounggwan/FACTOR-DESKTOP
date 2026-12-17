@@ -9,6 +9,47 @@ import {
   publicStep,
 } from "../src/business-copy.mjs";
 
+test("a stored follow-up still has its exact routing choices and machine keys", () => {
+  const question = {
+    message: "어느 항목을 조회할까요?",
+    missing: ["cost_category"],
+    suggestions: { cost_category: ["운반비", "포장비", "둘 다"] },
+    ui_hints: { reason: "missing_cost_category", date_picker: true },
+  };
+  const msg = { role: "assistant", text: "", clarification: question };
+  for (const value of [msg, JSON.parse(JSON.stringify(msg))]) {
+    assert.deepEqual(businessMessage(value).clarification, question);
+  }
+  assert.equal([msg].map(businessMessage)[0].clarification, question);
+  const unsafe = structuredClone(msg);
+  unsafe.clarification.suggestions.cost_category[1] = "PRIVATE_TABLE";
+  assert.deepEqual(businessMessage(unsafe).clarification, {
+    message: question.message,
+  });
+});
+
+test("a semantic choice keeps its routing ID only with safe visible text", () => {
+  const question = {
+    message: "어느 단위를 쓸까요?",
+    ui_hints: {
+      reason: "metric_meaning_ambiguous",
+      render_mode: "option_cards",
+      question: "비용을 조회해 줘",
+      choice_id: "c09deb9c-058c-4ebb-b550-666ababdd5b8",
+      option_cards: [{ name: "per_piece", label: "개당 비용" }],
+    },
+  };
+  const msg = { role: "assistant", text: "", clarification: question };
+  assert.equal(businessMessage(msg).clarification, question);
+  for (const label of ["", "PRIVATE_TABLE", "SELECT * FROM PRIVATE_TABLE"]) {
+    const unsafe = structuredClone(msg);
+    unsafe.clarification.ui_hints.option_cards[0].label = label;
+    assert.deepEqual(businessMessage(unsafe).clarification, {
+      message: question.message,
+    });
+  }
+});
+
 test("explain the result and period without physical source names, including quoted SQL identifiers", () => {
   const rows = [
     "EIS (sample_defect_detail) 월간 3건",
