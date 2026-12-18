@@ -56,7 +56,7 @@ const {
   knowledge,
   authoredSkills,
   recentPrompts,
-  canRemember,
+  rememberableTurns,
   useWorkContext,
 } = mod.exports;
 const company = "a".repeat(64);
@@ -131,6 +131,51 @@ const ask = (question, extra = {}) => ({
 });
 const allowed = (v) => v.references.filter((r) => r.source !== "profile");
 const ptext = (v) => JSON.stringify(v.references);
+const canRemember = (thread, t, scope) =>
+  rememberableTurns(thread, scope).has(t);
+
+test("the last example blocks earlier drafts but an independent personal question can be saved", () => {
+  const before = ask("먼저 볼 서류 알려줘");
+  const example = ask("앞의 이야기는 전부 예시야");
+  const resume = ask("내 소속이 어디야?", { clarifiedBy: "test" });
+  const profile = ask("내 부서와 직무를 알려 줘");
+  const thread = { turns: [before, example, resume, profile] };
+  assert.deepEqual([...rememberableTurns(thread, company)], [profile]);
+  assert.deepEqual(recentPrompts([thread], company), [profile.question]);
+  assert.deepEqual(allowed(query("서류 알려줘", { others: [thread] })), []);
+  assert.equal(
+    rememberableTurns({ ...thread, target: "server" }, company).size,
+    0,
+  );
+  assert.equal(rememberableTurns(thread, "other").size, 0);
+  thread.turns.push(ask("이것도 예시야"));
+  assert.equal(rememberableTurns(thread, company).size, 0);
+});
+
+test("a fresh first-person lookup after an example uses only the permitted profile", () => {
+  const history = [ask("가상의 회의 순서를 정해 줘")];
+  const opts = { history, others: [{ turns: [ask("내 부서 기록")] }] };
+  const fresh = query("내 부서 알려줘", opts);
+  assert.deepEqual(
+    fresh.references.map((r) => r.source),
+    ["profile"],
+  );
+  assert.match(ptext(fresh), /구매운영팀/);
+  assert.equal(query("그 회의에 내 부서를 넣어줘", opts), undefined);
+  assert.equal(query("내 부서 알려줘", { ...opts, resuming: true }), undefined);
+  assert.deepEqual(
+    query("내 부서 알려줘", { ...opts, data: { ...data, profile: false } })
+      .references,
+    [],
+  );
+  assert.deepEqual(
+    query("내 부서 알려줘", {
+      ...opts,
+      profile: { ...profile, personal: true },
+    }).references,
+    [],
+  );
+});
 
 test("open detail has no choices, implicit command or citation. Visible labels are the only replies", () => {
   const q = { kind: "detail", prompt: "조금 더 설명해 주세요.", options: [] };

@@ -197,6 +197,21 @@ pub(crate) fn target() -> Result<(Client, &'static str), String> {
         .connect_timeout(Duration::from_secs(5))
         .build()
         .map_err(|_| NETWORK)?;
+    #[cfg(test)]
+    if crate::factor_auth::TEST_PORT.get().is_some() {
+        // The isolated issuer can run alongside the user's fixed-port server.
+        // A fixture can only choose a loopback port. TLS still pins the test CA.
+        static FIXTURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if let Ok(raw) = std::env::var("FACTOR_TEST_CHAT_PORT") {
+            let port = raw
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 1024)
+                .ok_or("Invalid local chat fixture port")?;
+            let url = FIXTURE.get_or_init(|| LOCAL.replace(":41793/", &format!(":{port}/")));
+            return Ok((client, url.as_str()));
+        }
+    }
     Ok((client, LOCAL))
 }
 

@@ -42,6 +42,7 @@ function load(invoke) {
     "./tool-activity.mjs": activity,
   });
   return moduleFor("api-providers", {
+    "./chat-history": moduleFor("chat-history"),
     ...tauri,
     vue,
     "./agent-link": agent,

@@ -23,6 +23,7 @@ const helpers = {
   "./conversation-title.mjs": () => conversationTitle,
   "./turn-graph": () => turnGraph,
   "./chat-safety": () => moduleFor("chat-safety"),
+  "./chat-history": () => moduleFor("chat-history"),
   "./example-context": () => moduleFor("example-context"),
   "./clarification": () =>
     moduleFor("clarification", { "./legacy-schema.mjs": legacySchema }),
@@ -464,7 +465,10 @@ test("Automation reruns can only share their own result and stay out of company 
   assert.equal(previous.target, "factor");
   assert.equal(previous.draft, "");
   assert.equal(previous.savedDrafts.company, undefined);
-  assert.equal(previous.turns.some((turn) => turn.id === "company"), false);
+  assert.equal(
+    previous.turns.some((turn) => turn.id === "company"),
+    false,
+  );
   assert.equal(previous.turns.filter((turn) => !!turn.run).length, 3);
   assert.equal(previous.title, "조건별 조회");
 });

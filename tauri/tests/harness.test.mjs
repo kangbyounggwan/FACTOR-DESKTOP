@@ -37,6 +37,7 @@ function moduleFor(file, deps = {}, timers = {}) {
     (id) => {
       if (id === "./business-copy.mjs") return businessCopy;
       if (id === "./chat-safety") return moduleFor("chat-safety");
+      if (id === "./chat-history") return moduleFor("chat-history");
       if (!(id in deps)) throw Error("Unexpected import " + id);
       return deps[id];
     },

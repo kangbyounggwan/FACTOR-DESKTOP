@@ -1412,6 +1412,7 @@ pub async fn agent_chat(
                 offset,
                 crate::skill_run::RunRecipient::Claude,
                 chat::CONTEXT,
+                input.question(),
             )
             .await?;
             unshared = context.is_none();

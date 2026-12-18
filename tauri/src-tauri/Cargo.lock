@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "factor-workspace"
-version = "0.10.17"
+version = "0.10.18"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",

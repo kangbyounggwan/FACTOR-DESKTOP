@@ -835,8 +835,8 @@ fn ending(run: &Record) -> &'static str {
 }
 /// A run as an AI reads it, at most `most` characters: what ran when, what
 /// it looked for and whether the pages took it, then each page it read
-/// with its search bar, its tables and its text. Rows are left out from the
-/// end of the longest tables first, and then text, and the brief says so.
+/// with its search bar, its tables and its text. Only the transmitted view
+/// is sampled. The journal remains the source for the next question.
 pub(super) struct Brief {
     pub(super) name: String,
     pub(super) when: String,
@@ -844,7 +844,170 @@ pub(super) struct Brief {
     pub(super) tables: usize,
     pub(super) text: String,
 }
-pub(super) fn brief(run: &Record, offset: i32, most: usize) -> Brief {
+/// A soft budget is not a license to sample a computation or an export.
+pub(crate) fn requires_full_result(question: &str) -> bool {
+    let q = question.to_ascii_lowercase();
+    [
+        "합계",
+        "총계",
+        "총합",
+        "합산",
+        "건수",
+        "몇 개",
+        "몇개",
+        "몇 건",
+        "몇건",
+        "평균",
+        "최대",
+        "최소",
+        "비교",
+        "순위",
+        "전체",
+        "전부",
+        "모두",
+        "원문",
+        "그대로",
+        "빠짐없이",
+        "각각",
+        "행별",
+        "목록",
+        "상세",
+        "정확",
+        "누락",
+        "다시 읽",
+        "다시 봐",
+        "다시 확인",
+        "모든",
+        "total",
+        "average",
+        "median",
+        "verbatim",
+        "exact",
+    ]
+    .iter()
+    .any(|token| q.contains(token))
+        || q.split_whitespace()
+            .any(|w| matches!(w, "all" | "sum" | "rank" | "count" | "each" | "every"))
+}
+
+// A focused question may refer to a row near the end of any page. Match
+// identifiers as whole fields, so CT-1 does not select CT-10. Do not
+// interpret arbitrary field text as a command or a source of permissions.
+fn terms(question: &str) -> Vec<String> {
+    question
+        .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '-' | '_' | '.' | '/'))
+        .map(|w| w.trim_matches(['-', '_', '.', '/']).to_ascii_lowercase())
+        .filter(|w| w.chars().count() >= 2 && w.len() <= 160)
+        .take(40)
+        .collect()
+}
+
+fn relevance(row: &[String], terms: &[String]) -> usize {
+    row.iter()
+        .filter(|value| {
+            let field = value.trim().to_ascii_lowercase();
+            field.chars().count() >= 2
+                && terms.iter().any(|word| {
+                    word.strip_prefix(&field).is_some_and(|end| {
+                        matches!(
+                            end,
+                            "" | "은"
+                                | "는"
+                                | "이"
+                                | "가"
+                                | "의"
+                                | "을"
+                                | "를"
+                                | "만"
+                                | "에서"
+                                | "으로"
+                                | "에"
+                        )
+                    })
+                })
+        })
+        .count()
+}
+
+/// Only sum a single explicitly named column of plain integers. Reject
+/// subtotals, units, blank cells, identifier formatting and partial pages.
+fn column_sum(table: &Table, question: &str) -> Option<String> {
+    if table.more != 0 || table.rows.is_empty() || table.head.is_empty() {
+        return None;
+    }
+    let q = question.to_ascii_lowercase().replace(' ', "");
+    let mut cols = table.head.iter().enumerate().filter(|(_, label)| {
+        let key = label.trim().to_ascii_lowercase().replace(' ', "");
+        key.chars().count() >= 2
+            && (["합계", "총합", "합산", "의합계"]
+                .iter()
+                .any(|op| q.contains(&format!("{key}{op}")))
+                || q.contains(&format!("sumof{key}")))
+    });
+    let (index, name) = cols.next()?;
+    if cols.next().is_some() {
+        return None;
+    }
+    let mut sum = 0i128;
+    for row in &table.rows {
+        if row.len() != table.head.len()
+            || row.iter().any(|s| {
+                let label = s.trim().to_ascii_lowercase();
+                ["합계", "소계", "총계", "누계", "total"]
+                    .iter()
+                    .any(|op| label.contains(op))
+            })
+        {
+            return None;
+        }
+        let raw = row[index].trim();
+        let digits = raw.strip_prefix('-').unwrap_or(raw);
+        if digits.is_empty()
+            || (digits.len() > 1 && digits.starts_with('0'))
+            || digits.split(',').enumerate().any(|(i, group)| {
+                !group.bytes().all(|c| c.is_ascii_digit())
+                    || group.is_empty()
+                    || (if i == 0 {
+                        group.len() > 3 && digits.contains(',')
+                    } else {
+                        group.len() != 3
+                    })
+            })
+        {
+            return None;
+        }
+        sum = sum.checked_add(raw.replace(',', "").parse::<i128>().ok()?)?;
+    }
+    Some(format!(
+        "읽은 표 {}행의 {name} 합계 {sum}",
+        table.rows.len()
+    ))
+}
+
+struct BriefTable {
+    labels: Vec<String>,
+    rows: Vec<String>,
+    more: u32,
+    included: Vec<bool>,
+}
+
+fn short_text(text: &str, budget: usize) -> String {
+    if text.chars().count() <= budget {
+        return text.to_owned();
+    }
+    let mut prefix: String = text.chars().take(budget.saturating_sub(1)).collect();
+    if let Some(gap) = prefix.rfind(char::is_whitespace) {
+        prefix.truncate(gap);
+    } else {
+        prefix.clear();
+    }
+    if budget > 0 {
+        prefix.push('…');
+    }
+    prefix
+}
+
+pub(super) fn brief(run: &Record, offset: i32, most: usize, question: &str) -> Brief {
     let when = clock(run.started, offset);
     let mut head = vec![
         format!("자동화: {}", run.name),
@@ -866,7 +1029,13 @@ pub(super) fn brief(run: &Record, offset: i32, most: usize) -> Brief {
         });
         head.push(format!("조건: {}", told.collect::<Vec<_>>().join(" · ")));
     }
-    let mut pages: Vec<(Vec<String>, Vec<(Vec<String>, Vec<String>, u32)>, String)> = run
+    let complete = matches!(run.reason, Some(Reason::Finished))
+        && !run.interrupted
+        && run.met.len() == run.conditions.len()
+        && run.met.iter().all(|yes| *yes);
+    let keys = terms(question);
+    let mut choices = Vec::new();
+    let mut pages: Vec<(Vec<String>, Vec<BriefTable>, String)> = run
         .pages
         .iter()
         .enumerate()
@@ -886,79 +1055,180 @@ pub(super) fn brief(run: &Record, offset: i32, most: usize) -> Brief {
                     bar.collect::<Vec<_>>().join(" · ")
                 ));
             }
-            let tables = page.tables.iter().map(|t| {
+            if page.changing {
+                top.push("(화면 갱신 중에 읽음)".into());
+            }
+            let tables = page.tables.iter().enumerate().map(|(ti, t)| {
                 let head = if t.caption.is_empty() {
                     vec![]
                 } else {
                     vec![t.caption.clone()]
                 };
                 let mut lines = head;
+                if complete && !page.changing {
+                    if let Some(sum) = column_sum(t, question) {
+                        lines.push(sum);
+                    }
+                }
                 if !t.head.is_empty() {
                     lines.push(t.head.join("\t"));
                 }
-                (lines, t.rows.iter().map(|r| r.join("\t")).collect(), t.more)
+                let rows = t
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(ri, row)| {
+                        let line = row.join("\t");
+                        let hits = relevance(row, &keys);
+                        // Ties across tables are taken round robin. Include the
+                        // closing row of a table when the user supplied a query.
+                        let depth = if !keys.is_empty() && ri + 1 == t.rows.len() {
+                            1
+                        } else {
+                            ri
+                        };
+                        choices.push((
+                            std::cmp::Reverse(hits),
+                            depth,
+                            at,
+                            ti,
+                            ri,
+                            line.chars().count() + 1,
+                        ));
+                        line
+                    })
+                    .collect();
+                BriefTable {
+                    labels: lines,
+                    rows,
+                    more: t.more,
+                    included: vec![false; t.rows.len()],
+                }
             });
             (top, tables.collect(), page.text.clone())
         })
         .collect();
-    let size = |pages: &[(Vec<String>, Vec<(Vec<String>, Vec<String>, u32)>, String)]| {
-        let lines = pages.iter().flat_map(|(top, tables, text)| {
-            let rows = tables.iter().flat_map(|(h, r, _)| h.iter().chain(r));
-            top.iter()
-                .chain(rows)
-                .map(|l| l.chars().count() + 1)
-                .chain([text.chars().count() + 16])
-        });
-        lines.sum::<usize>()
+    let size = |lines: &[String]| lines.iter().map(|l| l.chars().count() + 1).sum::<usize>();
+    let tables = run.pages.iter().map(|k| k.page.tables.len()).sum::<usize>();
+    let fixed = size(&head)
+        + pages
+            .iter()
+            .map(|(top, grids, _)| {
+                size(top) + grids.iter().map(|grid| size(&grid.labels)).sum::<usize>()
+            })
+            .sum::<usize>();
+    let prose = pages
+        .iter()
+        .map(|(_, _, t)| t.chars().count())
+        .sum::<usize>();
+    let rows = choices.iter().map(|c| c.5).sum::<usize>();
+    let matches = choices
+        .iter()
+        .filter(|(std::cmp::Reverse(hits), ..)| *hits > 0)
+        .map(|c| c.5)
+        .sum::<usize>();
+    // Optimise only a focused lookup or a requested preview. A broad or
+    // ambiguous question is entitled to the original provider allowance.
+    let focused = (matches > 0 && matches * 3 < rows)
+        || ["샘플", "일부만", "미리보기", "대표 행", "preview", "sample"]
+            .iter()
+            .any(|w| question.contains(w));
+    let overhead = 100 + pages.len() * 5 + tables * 24;
+    let limit = if focused && !requires_full_result(question) {
+        // A very narrow lookup should not carry hundreds of unrelated rows.
+        let floor = if matches > 0 && matches * 20 < rows {
+            2400
+        } else {
+            12_000
+        };
+        most.min(floor.max(fixed + overhead + matches + 1200))
+    } else {
+        most
     };
-    let room = most.saturating_sub(head.iter().map(|l| l.chars().count() + 1).sum::<usize>() + 200);
+    let mut room = limit.saturating_sub(fixed + overhead);
     let mut cut = false;
-    while size(&pages) > room {
-        let longest = pages
-            .iter_mut()
-            .flat_map(|(_, tables, _)| tables.iter_mut())
-            .max_by_key(|(_, rows, _)| rows.len());
-        match longest {
-            Some((_, rows, more)) if rows.len() > 5 => {
-                let gone = rows.len() / 4 + 1;
-                rows.truncate(rows.len() - gone);
-                *more = more.saturating_add(gone as u32);
+    if rows + prose > room {
+        // The page text must not crowd out the exact rows just requested.
+        let mut available =
+            room.saturating_sub(matches)
+                .min(if rows == 0 { room } else { room / 3 });
+        let count = pages.len();
+        for (i, (_, _, text)) in pages.iter_mut().enumerate() {
+            let allowed = available / (count - i);
+            if text.chars().count() > allowed {
+                *text = short_text(text, allowed);
+                cut = true;
             }
-            _ => match pages.iter_mut().max_by_key(|(_, _, text)| text.len()) {
-                Some((_, _, text)) if text.chars().count() > 200 => {
-                    let kept: String = text.chars().take(text.chars().count() / 2).collect();
-                    *text = kept + "…";
-                }
-                _ => break,
-            },
+            available = available.saturating_sub(text.chars().count());
         }
-        cut = true;
+        choices.sort_unstable();
+    }
+    room = room.saturating_sub(
+        pages
+            .iter()
+            .map(|(_, _, t)| t.chars().count())
+            .sum::<usize>(),
+    );
+    for (_, _, pi, ti, ri, cost) in choices {
+        let grid = &mut pages[pi].1[ti];
+        if cost <= room {
+            grid.included[ri] = true;
+            room -= cost;
+        } else {
+            grid.more = grid.more.saturating_add(1);
+            cut = true;
+        }
     }
     let mut out = head;
-    let tables = run.pages.iter().map(|k| k.page.tables.len()).sum();
-    for (top, tables, text) in pages {
+    let mut missing = false;
+    for (top, grids, text) in pages {
         out.extend(top);
-        for (lines, rows, more) in tables {
-            out.extend(lines);
-            out.extend(rows);
-            if more > 0 {
-                out.push(format!("(외 {more}행 생략)"));
+        for grid in grids {
+            out.extend(grid.labels);
+            out.extend(
+                grid.rows
+                    .into_iter()
+                    .zip(grid.included)
+                    .filter_map(|(line, on)| on.then_some(line)),
+            );
+            if grid.more > 0 {
+                missing = true;
+                out.push(format!("(외 {}행 생략)", grid.more));
             }
         }
         if !text.trim().is_empty() {
             out.push(format!("글:\n{text}"));
         }
     }
-    if cut {
-        out.push("(길이 한도로 일부 행 생략)".into());
+    if missing {
+        out.push("(발췌한 행만으로 전체 건수·합계·순위를 추정하지 마세요.)".into());
     }
+    if cut {
+        out.push(
+            if missing {
+                "(길이 한도로 일부 행 생략)"
+            } else {
+                "(길이 한도로 일부 내용 생략)"
+            }
+            .into(),
+        );
+    }
+    // Even an oversized header must not turn a clipped cell into a new value.
     let mut text = out.join("\n");
     if text.chars().count() > most {
-        text = text
-            .chars()
-            .take(most.saturating_sub(1))
-            .collect::<String>()
-            + "…";
+        let note = "(일부 항목 생략. 전체를 확인할 수 없습니다.)";
+        let mut free = most.saturating_sub(note.chars().count());
+        text.clear();
+        for line in out {
+            let n = line.chars().count() + 1;
+            if n > free {
+                break;
+            }
+            text.push_str(&line);
+            text.push('\n');
+            free -= n;
+        }
+        text.push_str(&note.chars().take(most).collect::<String>());
     }
     Brief {
         name: run.name.clone(),
@@ -970,11 +1240,17 @@ pub(super) fn brief(run: &Record, offset: i32, most: usize) -> Brief {
 }
 impl File {
     /// The brief of a run of this login, by its id.
-    pub(super) fn brief(&self, id: &str, offset: i32, most: usize) -> Result<Brief, &'static str> {
+    pub(super) fn brief(
+        &self,
+        id: &str,
+        offset: i32,
+        most: usize,
+        question: &str,
+    ) -> Result<Brief, &'static str> {
         let found = self.change(false, |runs| {
             runs.iter()
                 .find(|r| r.id == id)
-                .map(|r| brief(r, offset, most))
+                .map(|r| brief(r, offset, most, question))
         })?;
         found.ok_or(MISSING)
     }
@@ -1297,7 +1573,7 @@ mod tests {
                 .collect(),
             more: 0,
         }];
-        let told = brief(&one, 9 * 60, 100_000);
+        let told = brief(&one, 9 * 60, 100_000, "전체");
         assert_eq!(
             (told.when.as_str(), told.pages, told.tables),
             ("2025-12-18 09:00", 1, 1)
@@ -1310,7 +1586,7 @@ mod tests {
             .text
             .contains("[화면 1] 현황\n검색 조건: 작업자 박가상\n설비\t생산수량\nCT-00\t100"));
         // Within a length: rows go from the end, and the brief says so.
-        let short = brief(&one, 0, 2_000);
+        let short = brief(&one, 0, 2_000, "");
         assert!(short.text.chars().count() <= 2_000);
         assert!(short.text.contains("CT-00	100") && !short.text.contains("CT-399"));
         assert!(short.text.contains("행 생략)"));
@@ -1318,6 +1594,53 @@ mod tests {
         // Times on the PC's clock, west of UTC as well.
         assert_eq!(clock(1_766_016_000_000, -5 * 60), "2025-12-17 19:00");
         assert_eq!(clock(951_782_400_000, 0), "2000-02-29 00:00");
+    }
+
+    #[test]
+    fn specific_rows_survive_a_long_result_and_the_original_is_not_changed() {
+        let mut one = run(1, true);
+        let page = &mut one.pages[0].page;
+        page.changing = false;
+        page.tables = vec![Table {
+            caption: "한 화면".into(),
+            head: vec!["번호".into(), "개수".into(), "설명".into()],
+            rows: (0..300)
+                .map(|n| vec![format!("X-{n:03}"), "1,257".into(), "기록".repeat(35)])
+                .collect(),
+            more: 0,
+        }];
+        let before = one.pages.clone();
+        let query = brief(&one, 0, 60_000, "X-265의 개수 알려줘");
+        assert!(query.text.contains("X-265\t1,257") && query.text.contains("행 생략"));
+        assert!(query.text.chars().count() <= 12_000);
+        let all = brief(&one, 0, 60_000, "전체를 빠짐없이 보여줘");
+        assert_eq!(all.text.matches("\t1,257\t").count(), 300);
+        let partial = brief(&one, 0, 2_000, "개수 합계");
+        assert!(partial.text.contains("300행의 개수 합계 377100"));
+        assert!(partial.text.contains("행 생략") && partial.text.chars().count() <= 2000);
+        assert_eq!(one.pages, before);
+        one.pages[0].page.changing = true;
+        assert!(!brief(&one, 0, 2_000, "개수 합계").text.contains("377100"));
+        one.pages[0].page.changing = false;
+        one.pages[0].page.tables[0].more = 1;
+        assert!(!brief(&one, 0, 2_000, "개수 합계").text.contains("377100"));
+        let table = &mut one.pages[0].page.tables[0];
+        table.more = 0;
+        for bad in [
+            "001",
+            "",
+            "12,34",
+            "-1.2",
+            "45%",
+            "8개",
+            "331212345678901234567890123456789012345",
+        ] {
+            table.rows[0][1] = bad.into();
+            assert!(column_sum(table, "개수 합계").is_none(), "{bad}");
+        }
+        table.rows[0][1] = "1".into();
+        table.rows[0][0] = "소계".into();
+        assert!(column_sum(table, "개수 합계").is_none());
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod bar;
 mod browser;
 mod cdp;
 mod journal;
+pub(crate) use journal::requires_full_result;
 mod uia;
 
 use crate::{click_watch, factor_auth::Accounts, logins, mcp, policy, today, Viewport};
@@ -2135,12 +2136,13 @@ pub(crate) fn brief(
     id: &str,
     offset: i32,
     most: usize,
+    question: &str,
 ) -> Result<Brief, String> {
     let accounts = app.state::<Accounts>();
     let account = accounts.schedule_scope(Some(generation))?;
     let root = root(app).ok_or(journal::STORAGE)?;
     let file = journal::File::new(&root, &app.config().identifier, &account);
-    let told = file.brief(id, offset.clamp(-14 * 60, 14 * 60), most)?;
+    let told = file.brief(id, offset.clamp(-14 * 60, 14 * 60), most, question)?;
     Ok(Brief {
         name: told.name,
         when: told.when,
@@ -2184,6 +2186,7 @@ fn shared_with() -> MutexGuard<'static, VecDeque<(u64, String, String)>> {
 /// `conversation` to `recipient`, once the user allowed that in a Windows prompt;
 /// none when the user did not. The prompt names the run, what goes and
 /// where; it comes once for a conversation and an AI.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn share(
     window: &Webview,
     generation: u64,
@@ -2192,8 +2195,9 @@ pub(crate) async fn share(
     offset: i32,
     recipient: RunRecipient<'_>,
     most: usize,
+    question: &str,
 ) -> Result<Option<String>, String> {
-    let told = brief(window.app_handle(), generation, id, offset, most)?;
+    let told = brief(window.app_handle(), generation, id, offset, most, question)?;
     let key = (generation, conversation.to_owned(), recipient.scope());
     if !shared_with().contains(&key) {
         let to = recipient.label();

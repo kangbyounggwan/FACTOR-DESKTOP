@@ -130,7 +130,7 @@ test("only clean completed plain replies from this side of a company boundary fo
     { answer: "-----BEGIN RSA PRIVATE KEY-----" },
     { answer: "https://example.invalid/?token=sensitive" },
     { question: "password=secret" },
-    { answer: "X".repeat(8193) },
+    { answer: "X".repeat(8200) + " password=hidden" },
   ]) {
     assert.deepEqual(factorHistory([a, { ...a, ...change }, a]), [pair]);
   }
@@ -158,10 +158,16 @@ test("only clean completed plain replies from this side of a company boundary fo
     factorHistory(timeline).map((t) => t.answer),
     ["4", "5", "6", "7", "8", "9"],
   );
-  assert.equal(
-    factorHistory(Array(4).fill({ ...a, answer: "X".repeat(6000) })).length,
-    2,
+  const long = factorHistory(Array(4).fill({ ...a, answer: "X".repeat(6000) }));
+  assert.equal(long.length, 4);
+  assert.ok(
+    long.reduce((n, p) => n + p.question.length + p.answer.length, 0) <= 16000,
   );
+  assert.equal(long.at(-1).answer.length, 6000);
+  const oversized = factorHistory([a, { ...a, answer: "X".repeat(8193) }]);
+  assert.equal(oversized.length, 2);
+  assert.match(oversized[1].answer, /\[…\]/u);
+  assert.ok(oversized[1].answer.length <= 8192);
   assert.doesNotMatch(factorError("provider failure secret-only"), /secret/);
   assert.match(
     factorError("FACTOR_LOCAL_CHAT_UNREACHABLE"),

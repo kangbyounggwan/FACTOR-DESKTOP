@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { choiceText } from "./legacy-schema.mjs";
-import { illustrative } from "./example-context";
+import {
+  exampleActive,
+  illustrative,
+  independent,
+  profileOnly,
+} from "./example-context";
 import type { Thread, Turn } from "./harness-contract";
 import type { Skill } from "./skills/model";
 import type { Knowledge } from "./skills/knowledge";
@@ -227,17 +232,26 @@ function priorTurn(t: Turn, scope: string) {
     shareable(t.question, 200)
   );
 }
-// A later clarification can reclassify the earlier messages as examples.
-// Keep them in this conversation only, out of personal history suggestions.
-function reusable(thread: Thread) {
-  return (
-    (!thread.target || thread.target === "factor") &&
-    !thread.turns.some((t) => illustrative(t.question))
-  );
+// A later correction vetoes all preceding turns. Only a standalone request
+// in the same user scope can start a new segment after the last example.
+function reusable(thread: Thread, scope: string) {
+  if (thread.target && thread.target !== "factor") return [];
+  let start = 0;
+  for (let i = 0; i < thread.turns.length; i++) {
+    const t = thread.turns[i];
+    if (illustrative(t.question)) start = -1;
+    else if (start < 0 && priorTurn(t, scope) && independent(t.question))
+      start = i;
+  }
+  return start < 0 ? [] : start ? thread.turns.slice(start) : thread.turns;
 }
-export function canRemember(thread: Thread, t: Turn, scope?: string) {
-  return (
-    !!scope && reusable(thread) && priorTurn(t, scope) && t.question.length >= 4
+export function rememberableTurns(thread: Thread, scope?: string) {
+  return new Set(
+    scope
+      ? reusable(thread, scope).filter(
+          (t) => priorTurn(t, scope) && t.question.length >= 4,
+        )
+      : [],
   );
 }
 // Starter prompts are private drafts, never requests to repeat an action.
@@ -250,8 +264,7 @@ export function recentPrompts(
   const seen = new Set<string>(),
     recent: string[] = [];
   for (const thread of threads) {
-    if (!reusable(thread)) continue;
-    for (const t of thread.turns.slice(-12).reverse()) {
+    for (const t of reusable(thread, scope).slice(-12).reverse()) {
       if (
         !priorTurn(t, scope) ||
         seen.has(norm(t.question)) ||
@@ -358,25 +371,23 @@ export function recall(input: {
 }): Recall | undefined {
   const { question, history, resuming, data, profile, others, skills, graph } =
     input;
-  if (
-    !data.enabled ||
-    !profile ||
-    illustrative(question) ||
-    history.some((t) => illustrative(t.question))
-  )
+  if (!data.enabled || !profile || exampleActive(question, history, resuming))
     return;
   const scope = profile.scope;
   const original = resuming ? history.at(-1)?.question : "";
   const query = original ? original + " " + question : question;
-  const rules = data.rules
-    .filter((r) => r.scope === scope)
-    .sort((a, b) => b.updated - a.updated);
+  const onlyProfile = !resuming && profileOnly(question);
+  const rules = onlyProfile
+    ? []
+    : data.rules
+        .filter((r) => r.scope === scope)
+        .sort((a, b) => b.updated - a.updated);
   const candidates: Candidate[] = rules.map((rule) => ({
     source: "rule",
     text: ruleText(rule),
     rule,
   }));
-  if (data.history) {
+  if (data.history && !onlyProfile) {
     const already = new Set(
       [question, ...history.map((p) => p.question)].map(norm),
     );
@@ -391,28 +402,28 @@ export function recall(input: {
       candidates.push({ source: "prior", text });
     };
     for (const thread of others) {
-      if (!reusable(thread)) continue;
-      for (const t of thread.turns.slice(-12).reverse()) {
+      for (const t of reusable(thread, scope).slice(-12).reverse()) {
         if (priorTurn(t, scope)) addQuestion(t.question);
       }
     }
     for (const item of data.bookmarks ?? [])
       if (item.scope === scope) addQuestion(item.question);
   }
-  if (usesSkills(data, profile))
+  if (!onlyProfile && usesSkills(data, profile))
     candidates.push(...skillFacts(skills, graph, profile.department, query));
   const refs: Candidate[] = [];
   // A single fragment in a fresh chat is not enough to infer a workflow.
   const fragment =
     !history.length && /^[\p{L}\p{N}]+[.?!…]*$/u.test(query.trim());
-  const ranked = fragment
-    ? []
-    : !history.length && asksForLastQuestion(query)
-      ? candidates.filter((c) => c.source === "prior").slice(0, 1)
-      : rank(
-          candidates.filter((c) => shareable(c.text)),
-          query,
-        );
+  const ranked =
+    fragment || onlyProfile
+      ? []
+      : !history.length && asksForLastQuestion(query)
+        ? candidates.filter((c) => c.source === "prior").slice(0, 1)
+        : rank(
+            candidates.filter((c) => shareable(c.text)),
+            query,
+          );
   // A profile gives background, not a default task. Only pass it for a
   // question about the user's role or relevant scoped knowledge.
   const related =
@@ -423,7 +434,7 @@ export function recall(input: {
   if (
     !profile.personal &&
     data.profile &&
-    (asksForProfile(query) || (related && !fragment))
+    (onlyProfile || asksForProfile(query) || (related && !fragment))
   ) {
     const labels = [
       profile.department && shareable(profile.department, 64)
@@ -454,6 +465,7 @@ export function recall(input: {
     scope: data.history ? scope : undefined,
     references: refs.map(({ source, text }) => ({ source, text })),
     suggest(raw) {
+      if (onlyProfile) return;
       const draft = proposal.safeParse(raw);
       if (!draft.success) return;
       const { topic, condition, rule, replaces } = draft.data;

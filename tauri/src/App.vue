@@ -52,7 +52,7 @@ import RuleSuggestion from "./RuleSuggestion.vue";
 import { useWorkContext } from "./use-work-context";
 import {
   authoredSkills,
-  canRemember,
+  rememberableTurns,
   recall,
   recentPrompts,
   type RecallForTurn,
@@ -1293,12 +1293,15 @@ async function refresh() {
   }
 }
 onMounted(refresh);
+const rememberable = computed(() =>
+  rememberableTurns(harness.current, work.scope),
+);
 function canSaveQuestion(turn: Turn) {
   return (
     target.value === "factor" &&
     work.data?.enabled &&
     work.data.history &&
-    canRemember(harness.current, turn, work.scope)
+    rememberable.value.has(turn)
   );
 }
 function questionAction(turn: Turn) {

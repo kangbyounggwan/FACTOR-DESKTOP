@@ -5,6 +5,7 @@
 // chat box asks it through `api_chat`, only from the user's send.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { ref } from "vue";
+import { apiHistory, fitHistory } from "./chat-history";
 import { chatProblem, createClaudeChat, type ChatProblem } from "./agent-link";
 import type { ClaudeClient, Turn } from "./harness-contract";
 
@@ -224,19 +225,7 @@ type Pair = { question: string; answer: string };
 /** The pairs an API conversation goes on with, at most the six last and
  * 16,000 characters, as FACTOR's own chat sends them. */
 export function nextHistory(history: Pair[], pair: Pair) {
-  const next = [
-    ...history,
-    {
-      question: pair.question.slice(0, 4000),
-      answer: pair.answer.slice(0, 8192),
-    },
-  ].slice(-6);
-  while (
-    next.length &&
-    next.reduce((n, p) => n + p.question.length + p.answer.length, 0) > 16000
-  )
-    next.shift();
-  return next;
+  return fitHistory([...history, pair], pair.question);
 }
 /** The client the harness gets for the "account" source: the picked API
  * model when there is one, else the user's own Claude Code. */
@@ -291,7 +280,7 @@ export function createAccountChat(
             provider: picked.provider.id,
             model: picked.model,
             question: t.question,
-            history: histories.get(key) ?? [],
+            history: apiHistory(histories.get(key) ?? [], t.question),
             // The run whose result goes with the question, once the user
             // allows it in FACTOR's Windows prompt for this conversation.
             ...(t.share

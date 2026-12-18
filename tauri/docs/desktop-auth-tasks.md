@@ -1,4 +1,4 @@
-# FACTOR Desktop 0.10.14 사용과 배포
+# FACTOR Desktop 0.10.18 사용과 배포
 
 ## 대화와 일정
 
@@ -143,7 +143,7 @@ Supabase 일정까지 검증하려면 바로가기 생성 명령에 `-TaskEnv 'D
 ## 공통 API와 하네스
 
 - `integrations/factor-mes/common_chat.py`는 `POST /api/chat/desktop/v1/stream`을 제공합니다. FACTOR의 [로그인 사용자 확인](https://supabase.com/docs/reference/javascript/auth-getuser) 후 회사 ID 없이 실행합니다. 계정당 동시 요청 1개, 분당 12회, 같은 요청 ID는 180초간 중복 차단합니다. 한 프로세스에서 최대 32건을 처리합니다. 다중 프로세스 배포 시 공유 한도 관리가 필요합니다.
-- `common_chat_graph.py`는 [LangGraph](https://docs.langchain.com/oss/python/langgraph/graph-api)에서 한 번의 [Claude 스트리밍](https://platform.claude.com/docs/en/build-with-claude/streaming)과 선택적 일정 제안 한 건을 처리합니다. DeepSeek에서 가져온 하네스는 호출 순서, 시도 횟수와 종료를 관리합니다. 기본 응답 모델은 Claude Opus 5.5(`claude-opus-5-5`)입니다. 서버의 `FACTOR_CLAUDE_MODEL`로 변경할 수 있습니다. 실패 후 중복 생성이나 대화 기록을 이용한 기업 조회는 하지 않습니다.
+- `common_chat_graph.py`는 [LangGraph](https://docs.langchain.com/oss/python/langgraph/graph-api)에서 먼저 [도구와 참고 자료를 선택](../integrations/factor-mes/CONTEXT-PLANNING.md)합니다. [Claude 스트리밍](https://platform.claude.com/docs/en/build-with-claude/streaming)은 한 번이며, 확인 질문·일정 제안·개인 기준 제안 중 최대 한 건을 처리합니다. DeepSeek에서 가져온 하네스는 호출 순서, 시도 횟수와 종료를 관리합니다. 기본 응답 모델은 Claude Opus 5.5(`claude-opus-5-5`)입니다. 서버의 `FACTOR_CLAUDE_MODEL`로 변경할 수 있습니다. 실패 후 중복 생성이나 대화 기록을 이용한 기업 조회는 하지 않습니다.
 - [PC의 LangGraph](https://docs.langchain.com/oss/javascript/langgraph/graph-api)는 `src/task-graph.ts`에서 실행합니다. 입력을 검증하고 직접 등록할 요청과 확인할 후보를 나눕니다. 계정과 일정 저장소는 그래프 입력 인자로 받지 않습니다. 업무 대화와 일정 작업은 리포트 서버 없이도 동작합니다.
 - 운영 공통판은 `https://api.factor.io.kr/api/chat/desktop/v1/stream`을 사용하도록 구성됩니다. 이 문서는 운영 반영 절차를 위한 안내이며 로컬 시험에서는 해당 서비스에 배포하지 않습니다. 운영 서버에는 `FACTOR_AUTH_URL`, `FACTOR_AUTH_PUBLISHABLE_KEY`, `ANTHROPIC_API_KEY`와 선택 항목 `FACTOR_CLAUDE_MODEL`을 설정합니다. 예를 들어 `integrations/factor-mes`에서 `python -m uvicorn common_chat:from_environment --factory --host 127.0.0.1 --port 41793 --no-access-log`로 시작하고 지정한 경로만 HTTPS 프록시에 연결합니다. 응답 버퍼링과 캐시, 본문 및 토큰 로깅을 끄고 스트리밍을 허용합니다.
 - 기본 빌드 `npm.cmd run desktop`에는 로컬 전용 인증서나 회사 주소를 고정하지 않습니다. 공통판의 공개 정책 키가 없으면 기업 등록은 비활성 상태가 됩니다. `npm.cmd run desktop:seohan-local`은 별도의 호환성 시험을 위한 명령입니다.

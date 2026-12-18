@@ -21,6 +21,7 @@ use super::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     io::{Read, Write},
@@ -30,7 +31,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
 
@@ -136,6 +137,9 @@ pub struct Input {
     context: Option<Zeroizing<String>>,
 }
 impl Input {
+    pub(super) fn question(&self) -> &str {
+        self.text.trim()
+    }
     pub(super) fn data(&self) -> bool {
         self.data
     }
@@ -229,6 +233,117 @@ pub(super) struct Thread {
     conversation: String,
     session: Resume,
     generation: u64,
+    delivered: Option<Delivered>,
+}
+
+/// Evidence already delivered to this exact Claude Code thread. Only a
+/// digest is retained. A grant is checked and the view rebuilt on every
+/// send, even when the bytes are already available via --resume.
+#[derive(Clone, Copy)]
+struct Delivered {
+    digest: [u8; 32],
+    model: Option<Model>,
+    sent: Instant,
+    references: u8,
+}
+
+fn question_for(input: &Input, prior: Option<Delivered>) -> (Zeroizing<String>, Option<Delivered>) {
+    let Some(context) = input.context.as_deref() else {
+        return (Zeroizing::new(input.question().to_owned()), None);
+    };
+    let mut delivered = None;
+    if let Some(id) = input
+        .run
+        .as_deref()
+        .filter(|_| !input.data && context.len() > 512)
+    {
+        let digest: [u8; 32] = Sha256::new()
+            .chain_update(id)
+            .chain_update(context.as_bytes())
+            .finalize()
+            .into();
+        if let Some(old) = prior.filter(|d| {
+            d.model == input.model
+                && d.digest == digest
+                && d.references < 2
+                && d.sent.elapsed() < Duration::from_secs(300)
+                && !crate::skill_run::requires_full_result(input.question())
+        }) {
+            let text = format!(
+                "직전에 전달한 <실행 결과>와 동일합니다. 앞선 자료가 보이지 않으면 수치를 추측하지 마세요.\n\n{}",
+                input.question()
+            );
+            return (
+                Zeroizing::new(text),
+                Some(Delivered {
+                    references: old.references + 1,
+                    ..old
+                }),
+            );
+        }
+        delivered = Some(Delivered {
+            digest,
+            model: input.model,
+            sent: Instant::now(),
+            references: 0,
+        });
+    }
+    (
+        Zeroizing::new(format!(
+            "<실행 결과>\n{}\n</실행 결과>\n\n{}",
+            context.as_str(),
+            input.question()
+        )),
+        delivered,
+    )
+}
+
+#[cfg(test)]
+mod result_tests {
+    use super::*;
+
+    #[test]
+    fn a_result_can_only_be_reused_for_a_recent_identical_delivery() {
+        let mut input: Input = serde_json::from_value(json!({
+            "id":"01c6f49c-c154-416d-a7ab-863995b2910c",
+            "conversation":"95f000af-f125-4bb0-aa35-dc90a964f304",
+            "run":"abcd0123456789ef", "text":"업무 요점을 알려 줘"
+        }))
+        .unwrap();
+        let body = "화면에서 읽은 자료\n".repeat(200);
+        input = input.with(Some(body.clone()));
+        let (first, prior) = question_for(&input, None);
+        assert!(first.contains(&body));
+        let (short, second) = question_for(&input, prior);
+        assert!(
+            !short.contains(&body) && short.contains("직전") && short.contains(input.question())
+        );
+        let (_, third) = question_for(&input, second);
+        assert!(question_for(&input, third).0.contains(&body));
+        let mut expired = prior.unwrap();
+        expired.sent -= Duration::from_secs(360);
+        assert!(question_for(&input, Some(expired)).0.contains(&body));
+        input.text = "전체 수량 합계".into();
+        assert!(question_for(&input, prior).0.contains(&body));
+        input.text = "이어서 설명해줘".into();
+        input.model = Some(Model::Opus55);
+        assert!(question_for(&input, prior).0.contains(&body));
+        input.model = None;
+        input.data = true;
+        assert!(question_for(&input, prior).1.is_none());
+        input.data = false;
+        input.run = Some("abcd0123456789ee".into());
+        assert!(question_for(&input, prior).0.contains(&body));
+        input.run = Some("abcd0123456789ef".into());
+        input = input.with(Some(body.clone() + "추가"));
+        assert!(question_for(&input, prior).0.contains(&body));
+        let unshared = input.with(None);
+        assert_eq!(
+            question_for(&unshared, prior).0.as_str(),
+            unshared.question()
+        );
+        assert!(question_for(&unshared, prior).1.is_none());
+    }
 }
 
 /// What FACTOR keeps for its chat box while it runs, for one FACTOR login.
@@ -307,6 +422,7 @@ pub(super) struct Reader {
     pub(super) session: Option<Resume>,
     /// Claude Code began the conversation: its first line came.
     pub(super) started: bool,
+    compacted: bool,
     /// The state of FACTOR's server as the first line gave it.
     pub(super) factor: Option<String>,
     /// The last line: the answer, or what went wrong.
@@ -368,6 +484,7 @@ impl Reader {
             .get("parent_tool_use_id")
             .is_some_and(|parent| !parent.is_null());
         match value.get("type").and_then(Value::as_str) {
+            Some("system") if value["subtype"] == "compact_boundary" => self.compacted = true,
             Some("system") if value["subtype"] == "init" => {
                 self.started = true;
                 self.session = session.or(self.session);
@@ -799,7 +916,7 @@ pub(super) async fn ask_with(
     reads: Option<Data>,
 ) -> Result<String, String> {
     let stop = Arc::new(Stop::default());
-    let (epoch, resume, mcp) = {
+    let (epoch, resume, prior, mcp) = {
         let mut board = shared.board.lock().map_err(|_| STATE)?;
         if board.chat.recent.contains(&input.id) {
             return Err(CANCELLED.into());
@@ -832,24 +949,18 @@ pub(super) async fn ask_with(
             generation,
             stop: stop.clone(),
         });
-        let resume = desk
+        let (resume, prior) = desk
             .threads
-            .iter()
+            .iter_mut()
             .find(|t| t.conversation == input.conversation && t.generation == generation)
-            .map(|t| t.session);
-        (board.epoch, resume, mcp)
+            .map(|t| (Some(t.session), t.delivered.take()))
+            .unwrap_or_default();
+        (board.epoch, resume, prior, mcp)
     };
     let own = place.own.clone();
     let sessions = place.sessions.clone();
     let data = place.data.clone();
-    let question = Zeroizing::new(match &input.context {
-        Some(context) => format!(
-            "<실행 결과>\n{}\n</실행 결과>\n\n{}",
-            context.as_str(),
-            input.text.trim()
-        ),
-        None => input.text.trim().to_owned(),
-    });
+    let (question, delivered) = question_for(&input, prior);
     let (model, effort) = (input.model, input.effort);
     let held = stop.clone();
     let notify = reads.as_ref().map(|r| r.notify.clone());
@@ -906,6 +1017,7 @@ pub(super) async fn ask_with(
     // Claude Code could not start FACTOR's server: the answer read nothing.
     let unread = matches!(&ran, Ok(ran) if ran.reader.started
         && ran.reader.factor.as_deref().is_some_and(|s| s == "failed" || s == "missing"));
+    let compacted = matches!(&ran, Ok(ran) if ran.reader.compacted);
     let answer = ran.and_then(finish);
     let mut board = shared.board.lock().map_err(|_| STATE)?;
     if board.chat.link.as_ref().is_some_and(|l| l.run == input.id) {
@@ -930,7 +1042,22 @@ pub(super) async fn ask_with(
     // next send.
     let lost =
         resume.is_some() && exited && !started && answer.as_ref().is_err_and(|e| e != SIGNED_OUT);
-    keep(&mut board, &input.conversation, generation, session, lost);
+    let delivered = delivered.filter(|_| {
+        started
+            && exited
+            && answer.is_ok()
+            && !compacted
+            && !stop.asked()
+            && (resume.is_none() || resume == session)
+    });
+    keep(
+        &mut board,
+        &input.conversation,
+        generation,
+        session,
+        lost,
+        delivered,
+    );
     if answer.as_ref().is_err_and(|e| e == SIGNED_OUT) {
         board.slots[Tool::Claude.index()].stale = true;
     }
@@ -947,6 +1074,7 @@ fn keep(
     generation: u64,
     session: Option<Resume>,
     lost: bool,
+    delivered: Option<Delivered>,
 ) {
     if session.is_none() && !lost {
         return;
@@ -958,6 +1086,7 @@ fn keep(
             conversation: conversation.to_owned(),
             session,
             generation,
+            delivered,
         });
         if threads.len() > THREADS {
             threads.remove(0);

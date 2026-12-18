@@ -8,6 +8,7 @@ use crate::{api_provider::Place, factor_auth::Accounts, today};
 use futures_util::{SinkExt, StreamExt};
 use protocol::{Data, Failure, Link, Part};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     sync::Mutex,
@@ -210,6 +211,9 @@ struct Active {
     period: Option<Period>,
     last_frame: Option<Instant>,
     frame_second: Option<u64>,
+    // Only the fingerprint of a frame accepted into this session's queue.
+    // Never hold a screenshot for replay.
+    last_video: Option<(u32, u64, [u8; 32])>,
     caption: String,
     next: bool,
 }
@@ -249,12 +253,34 @@ impl Active {
         if frame && self.frame_second == Some(remaining) {
             return Ok(false);
         }
+        let video = match &packet {
+            Data::Video { data } => {
+                if data.len() > protocol::MAX_JPEG.div_ceil(3) * 4 {
+                    return Err("INPUT");
+                }
+                let digest: [u8; 32] = Sha256::digest(data.as_bytes()).into();
+                if self.last_video.is_some_and(|(last_cycle, sent, old)| {
+                    last_cycle == cycle && old == digest && sent.saturating_sub(remaining) < 5
+                }) {
+                    // An identical frame was captured, so screen sharing is
+                    // alive. Refresh periodically even on a static window.
+                    self.last_frame = Some(Instant::now());
+                    self.frame_second = Some(remaining);
+                    return Ok(false);
+                }
+                Some((cycle, remaining, digest))
+            }
+            _ => None,
+        };
         let outbound = packet.packet(self.microphone)?;
         match self.events.try_send((cycle, outbound)) {
             Ok(()) => {
                 if frame {
                     self.last_frame = Some(Instant::now());
                     self.frame_second = Some(remaining);
+                    self.last_video = video;
+                } else if matches!(packet, Data::Question { .. }) {
+                    self.last_video = None;
                 }
                 Ok(true)
             }
@@ -291,6 +317,7 @@ impl Slot {
             period: None,
             last_frame: None,
             frame_second: None,
+            last_video: None,
             caption: String::new(),
             next: false,
         });
@@ -468,6 +495,7 @@ impl Session<'_> {
             a.period = Some(Period::new(cycle));
             a.last_frame = None;
             a.frame_second = None;
+            a.last_video = None;
             a.caption.clear();
             a.next = false;
             Ok(())

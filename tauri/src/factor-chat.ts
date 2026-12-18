@@ -1,4 +1,5 @@
 import { hasCredential } from "./chat-safety";
+import { fitHistory } from "./chat-history";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Turn } from "./harness-contract";
 import { readTaskSuggestion } from "./legacy-schema.mjs";
@@ -133,9 +134,12 @@ export function needsData(question: string, previous?: Turn) {
 
 // Only completed FACTOR dialogue, including a clarification the user answered.
 // Local shortcuts, tasks, skills and company results are never included.
-export function factorHistory(previous: Turn[], scope?: string): Pair[] {
+export function factorHistory(
+  previous: Turn[],
+  scope?: string,
+  query = "",
+): Pair[] {
   const pairs: Pair[] = [];
-  let used = 0;
   for (let i = previous.length - 1; i >= 0 && pairs.length < 6; i--) {
     const t = previous[i];
     if (
@@ -163,12 +167,9 @@ export function factorHistory(previous: Turn[], scope?: string): Pair[] {
       continue;
     const { question } = t;
     const answer = ask ? promptContext(ask.spec, t.answer) : t.answer;
-    if (
-      answer.length > 8192 ||
-      question.length > 4000 ||
-      used + question.length + answer.length > 16000
-    )
-      break;
+    // The full question determines the scope of examples and corrections.
+    // Never truncate it in a way that could remove a scope boundary.
+    if (question.length > 4000) break;
     if (
       hasCredential(question) ||
       hasCredential(answer) ||
@@ -177,10 +178,9 @@ export function factorHistory(previous: Turn[], scope?: string): Pair[] {
       )
     )
       break;
-    used += question.length + answer.length;
     pairs.unshift({ question, answer });
   }
-  return pairs;
+  return fitHistory(pairs, query);
 }
 export function createFactorChat(
   generation: number,
@@ -200,7 +200,7 @@ export function createFactorChat(
           delta(value);
       };
       t.workScope = work?.currentScope();
-      const history = factorHistory(previous, t.workScope);
+      const history = factorHistory(previous, t.workScope, t.question);
       const context = recall?.(t.question, history, !!t.clarifiedBy);
       t.contextScope = context?.scope;
       const selected =

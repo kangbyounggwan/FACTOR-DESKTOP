@@ -1107,6 +1107,7 @@ pub async fn api_chat(
                     base: &provider.base,
                 },
                 CONTEXT,
+                &input.question,
             );
             let result = shared.await?;
             // The prompt can outlive a change to the account or API settings.

@@ -53,7 +53,40 @@ fn one_frame_per_session_second_with_no_budget_for_old_media() {
     assert_eq!(rx.try_recv().unwrap().0, 1);
     assert!(!active.send(1, video()).unwrap());
     active.period.as_mut().unwrap().started -= Duration::from_secs(1);
+    active.last_frame = None;
+    assert!(!active.send(1, video()).unwrap());
+    assert!(active.last_frame.is_some() && rx.try_recv().is_err());
+    active.period.as_mut().unwrap().started -= Duration::from_secs(4);
     assert!(active.send(1, video()).unwrap());
+    assert_eq!(rx.try_recv().unwrap().0, 1);
+    active.period.as_mut().unwrap().started -= Duration::from_secs(1);
+    assert!(active
+        .send(
+            1,
+            Data::Video {
+                data: "/9j/Av/Z".into()
+            }
+        )
+        .unwrap());
+    assert_eq!(rx.try_recv().unwrap().0, 1);
+    assert!(active
+        .send(
+            1,
+            Data::Question {
+                text: "지금 화면".into()
+            }
+        )
+        .unwrap());
+    assert_eq!(rx.try_recv().unwrap().0, 1);
+    active.period.as_mut().unwrap().started -= Duration::from_secs(1);
+    assert!(active
+        .send(
+            1,
+            Data::Video {
+                data: "/9j/Av/Z".into()
+            }
+        )
+        .unwrap());
     assert_eq!(rx.try_recv().unwrap().0, 1);
     active.period = None;
     assert!(!active.send(1, video()).unwrap());
@@ -61,6 +94,30 @@ fn one_frame_per_session_second_with_no_budget_for_old_media() {
     assert!(!active.send(1, video()).unwrap());
     assert!(rx.try_recv().is_err());
 }
+#[test]
+fn static_video_refreshes_without_replaying_across_sessions() {
+    let mut slot = Slot::default();
+    let (mut rx, _) = slot.begin(A, 7, false).unwrap();
+    let active = slot.active.as_mut().unwrap();
+    active.period = Some(Period::new(1));
+    let video = || Data::Video {
+        data: "/9j/Af/Z".into(),
+    };
+    let mut accepted = 0;
+    for _ in 0..PERIOD {
+        if active.send(1, video()).unwrap() {
+            accepted += 1;
+            assert_eq!(rx.try_recv().unwrap().0, 1);
+        }
+        active.period.as_mut().unwrap().started -= Duration::from_secs(1);
+    }
+    assert_eq!(accepted, PERIOD.div_ceil(5));
+    assert!(!active.send(1, video()).unwrap());
+    active.period = Some(Period::new(2));
+    assert!(active.send(2, video()).unwrap());
+    assert_eq!(rx.try_recv().unwrap().0, 2);
+}
+
 #[test]
 fn expired_and_previous_periods_cannot_submit() {
     let mut s = Slot::default();

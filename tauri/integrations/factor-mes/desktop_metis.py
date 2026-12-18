@@ -57,6 +57,10 @@ class Decision(BaseModel):
         return self
 
 
+# Fixed for the lifetime of the process, independent of the selected text.
+OUTPUT = {"format": {"type": "json_schema", "schema": Decision.model_json_schema()}}
+
+
 class State(TypedDict, total=False):
     selection: str
     result: str
@@ -77,7 +81,7 @@ def compile_review(client, model):
                 messages=[{"role": "user", "content": json.dumps(
                     {"selection": state["selection"]}, ensure_ascii=False
                 )}],
-                output_config={"format": {"type": "json_schema", "schema": Decision.model_json_schema()}},
+                output_config=OUTPUT,
             )
             # Adaptive thinking may precede the one structured answer. Skip
             # those blocks by type without reading or retaining their contents.

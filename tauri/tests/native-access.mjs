@@ -57,6 +57,7 @@ if (fixture) {
   assert.match(basename(exe), /^FACTOR [^/\\]+\.exe$/);
   assert.ok(
     !readFileSync(exe).includes("FACTOR_TEST_AUTH_PORT") &&
+      !readFileSync(exe).includes("FACTOR_TEST_CHAT_PORT") &&
       !readFileSync(exe).includes("gemini-fixture-") &&
       !readFileSync(exe).includes("FACTOR_TEST_LIVE") &&
       !readFileSync(exe).includes("FACTOR_TEST_BUILTIN_EXE"),
@@ -150,6 +151,11 @@ const issuer = createServer(async (req, res) => {
         challenge: q.get("code_challenge"),
       });
       return reply({});
+    }
+    if (key === "POST /api/reports/v1/auth/desktop/policy") {
+      assert.equal(req.headers.apikey, undefined);
+      assert.ok(fixture && grants.has(req.headers.authorization));
+      return reply({}, 403);
     }
     assert.equal(req.headers.apikey, "native-test-only");
     if (key === "GET /auth/v1/settings")
@@ -283,18 +289,17 @@ await once(reserve, "close");
 const useChat = fixture && !!process.env.FACTOR_TEST_TLS;
 const pair = useChat && !liveOK && !!process.env.FACTOR_TEST_REPORT_DIST;
 const siteKey = pair ? randomBytes(32).toString("base64url") : "";
+const chatReserve = useChat ? createServer() : null;
+const chatPort = useChat ? await listen(chatReserve) : null;
+if (useChat) env.FACTOR_TEST_CHAT_PORT = String(chatPort);
 let chatService;
 async function openChat() {
   const tls = resolve(process.env.FACTOR_TEST_TLS);
   const ca = new X509Certificate(readFileSync(join(tls, "ca.der"))).toString();
   const python = process.env.FACTOR_TEST_PYTHON || "python";
   const host = "127.0.0.1";
-  // Never collide with a running real common server.
-  const check = createServer();
-  check.listen(41793, host);
-  await once(check, "listening");
-  check.close();
-  await once(check, "close");
+  // Reserve an ephemeral loopback port before the native fixture starts.
+  await new Promise((done) => chatReserve.close(done));
   const isolated = { ...process.env };
   for (const key of Object.keys(isolated))
     if (
@@ -312,6 +317,7 @@ async function openChat() {
       isolated.FACTOR_FIXTURE_DB = join(dir, "schedules.sqlite3");
     }
   }
+  isolated.FACTOR_TEST_CHAT_PORT = String(chatPort);
   chatService = spawn(
     python,
     [
@@ -348,7 +354,7 @@ async function openChat() {
       throw failure || Error("Chat fixture exited");
     const ready = await new Promise((res) => {
       const socket = connect(
-        { host, port: 41793, ca, rejectUnauthorized: true },
+        { host, port: chatPort, ca, rejectUnauthorized: true },
         () => {
           socket.end();
           res(true);
@@ -750,8 +756,25 @@ try {
       await shot("02-wait");
       await page.getByRole("button", { name: "현재 요청 취소" }).click();
       await expect(last()).toContainText("생성을 중단");
-      await submit("다시 대화해요");
-      await expect(last()).toContainText("회사 계정 없이 답변합니다.");
+      await submit("긴 답변 표시를 확인해 줘");
+      await expect(last()).toContainText("시험 문단 160입니다.", {
+        timeout: 15000,
+      });
+      await expect(page.locator('[data-typing="true"]')).toHaveCount(0);
+      const response = await last().locator(".answer").innerText();
+      assert.deepEqual(
+        [...response.matchAll(/시험 문단 (\d+)입니다\./gu)].map((m) =>
+          Number(m[1]),
+        ),
+        Array.from({ length: 160 }, (_, i) => i + 1),
+      );
+      await expect(last().locator('.answer [data-phase="done"]')).toHaveCount(
+        1,
+      );
+      await shot("02-long-output");
+      console.log(
+        "PASS 4096-token request after cancellation, all 160 synthetic paragraphs in order",
+      );
       await submit("이번 달 공장별 생산 실적을 보여줘");
       await expect(last()).toContainText("기업 MCP");
       await expect(last()).toContainText("전송하지 않았습니다");
@@ -836,6 +859,7 @@ try {
       await id("chat-source-manage").click();
       await expect(id("tool-row-rate")).toBeVisible();
       await expect(id("company-policy-help")).toBeVisible();
+      assert.ok(requests.includes("POST /api/reports/v1/auth/desktop/policy"));
       await expect(page.locator("body")).not.toContainText("서한");
       await expect(id("company-token")).toHaveCount(0);
       await shot("05-mcp");
@@ -874,10 +898,15 @@ try {
       );
       await expect(id("context-rule")).toHaveCount(0);
       await id("settings-close").click();
+      await submit("예를 들어 가상의 목록에 이름을 붙여 줘");
+      await expect(last.locator(".answer")).toContainText("답변합니다.");
+      await expect(last.getByTestId("task-action")).toHaveCount(0);
       await submit(subject);
       await expect(last.locator(".answer")).toContainText(
         "부서 구매운영팀 · 직무 조달 담당",
       );
+      await expect(page.locator('[data-typing="true"]')).toHaveCount(0);
+      await shot("06-profile-after-example");
       await last.getByTestId("remember-question").click();
       await expect(last.getByTestId("remember-question")).toHaveAttribute(
         "aria-pressed",
@@ -922,7 +951,7 @@ try {
       await expect(last.locator(".answer")).toContainText("솔바람-832");
       await shot("06-private-recall");
       personalOnly = false;
-      chatUsers += 4;
+      chatUsers += 5;
       console.log(
         "PASS real WebView2 profile, local TLS, LangGraph, opt-in DPAPI question and cross-login recall with synthetic identities",
       );
@@ -942,9 +971,19 @@ try {
     await expect(card).toHaveCount(0);
     await shot("06-restored");
     await signOut();
+    // Each login checks /user once for the grant and once independently
+    // for Own::current before it can read the account's editable fields.
+    const signIns = 3 + socialChecks + additionalLogins;
+    const profiles = requests.filter(
+      (r) =>
+        r.startsWith("GET /rest/v1/profiles?") &&
+        new URL(r.slice(4), "http://127.0.0.1").searchParams.get("select") ===
+          "id,full_name,phone,job_title,is_active",
+    ).length;
+    assert.equal(profiles, signIns);
     assert.equal(
       requests.filter((k) => k === "GET /auth/v1/user").length,
-      3 + chatUsers + socialChecks + additionalLogins,
+      signIns + profiles + chatUsers,
     );
     console.log(
       "PASS Rust Auth IPC, wrong password, verified issuer fixture, real LangGraph, task proposal, encrypted storage, logout, isolation and recovery",
@@ -956,6 +995,7 @@ try {
     await page.screenshot({ path: join(out, "failure.png") }).catch(() => {});
   throw error;
 } finally {
+  if (chatReserve?.listening) chatReserve.close();
   await browser?.close().catch(() => {});
   if (child.exitCode === null && child.pid) {
     const stopped = once(child, "exit").catch(() => {});

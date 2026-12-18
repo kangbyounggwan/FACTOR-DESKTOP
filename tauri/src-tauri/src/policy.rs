@@ -451,6 +451,16 @@ impl Profile {
     pub fn load(directory: &Path) -> Self {
         let mut p: Self =
             serde_json::from_str(include_str!("../../dist/profile.json")).expect("profile");
+        // Keep the synthetic issuer in its own profile. Native tests must
+        // never discover a device's real enterprise policy on the host PC.
+        #[cfg(test)]
+        let fixture = crate::factor_auth::TEST_PORT.get().map(|_| {
+            std::path::PathBuf::from(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").unwrap())
+                .join(&p.identifier)
+                .join("test-config")
+        });
+        #[cfg(test)]
+        let directory = fixture.as_deref().unwrap_or(directory);
         p.policy_status = "notRequired".into();
         if let Some(key) = &p.policy_key {
             let now = SystemTime::now()

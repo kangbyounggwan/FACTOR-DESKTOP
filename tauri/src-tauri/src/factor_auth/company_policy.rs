@@ -17,8 +17,19 @@ fn now() -> u64 {
 }
 
 async fn fetch(token: &str) -> Result<Vec<u8>, &'static str> {
-    let client = Client::builder()
-        .https_only(true)
+    let client = Client::builder().https_only(true);
+    // A test identity is only valid at its disposable loopback issuer.
+    #[cfg(test)]
+    let (client, url) = match super::TEST_PORT.get() {
+        Some(port) => (
+            Client::builder(),
+            format!("http://127.0.0.1:{port}/api/reports/v1/auth/desktop/policy"),
+        ),
+        None => (client, URL.to_owned()),
+    };
+    #[cfg(not(test))]
+    let url = URL;
+    let client = client
         .no_proxy()
         .redirect(Policy::none())
         .connect_timeout(Duration::from_secs(4))
@@ -26,7 +37,7 @@ async fn fetch(token: &str) -> Result<Vec<u8>, &'static str> {
         .build()
         .map_err(|_| UNAVAILABLE)?;
     let mut response = client
-        .post(URL)
+        .post(url)
         .bearer_auth(token)
         .header("accept", "application/json")
         .header("accept-encoding", "identity")
