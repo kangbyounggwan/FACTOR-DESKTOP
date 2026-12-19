@@ -330,7 +330,7 @@ test("Field: all three selected report questions bind exact dates, lines and met
   assert.equal(Object.keys(x.h.active.approval.arguments).length, 3);
   assert.match(
     x.h.active.approval.arguments["질문 2"],
-    /NGYN 또는 OVYN이 Y인 행/,
+    /IS_FAIL 또는 IS_OVER가 Y인 행/,
   );
   assert.equal(x.by("field_request").length, 0);
   await x.h.decide(true);

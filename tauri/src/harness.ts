@@ -638,7 +638,7 @@ export function useHarness(
                   q.line,
                   q.metric === "LMS_TARGET"
                     ? "LMS 생산 목표량"
-                    : "SPC 자주검사 NG 건수와 항목 (NGYN 또는 OVYN이 Y인 행)",
+                    : "SPC 자주검사 NG 건수와 항목 (IS_FAIL 또는 IS_OVER가 Y인 행)",
                 ].join(" · "),
               ]),
             ),

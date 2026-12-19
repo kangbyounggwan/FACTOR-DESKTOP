@@ -46,7 +46,7 @@ test("offline field guide matches this verification release and every test in th
   );
   assert.doesNotMatch(
     html,
-    /eis_report_data|query_cache|sources\.json\.gz|report_runs|응답 시간만 복사/,
+    /\w+_report_data|\w+_cache|sources\.json\.gz|report_runs|응답 시간만 복사/,
   );
   assert.ok(!html.includes(manifest.other));
   assert.doesNotMatch(

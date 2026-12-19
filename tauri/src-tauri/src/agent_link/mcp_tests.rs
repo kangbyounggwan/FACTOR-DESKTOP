@@ -39,7 +39,7 @@ fn run_item() -> Value {
         "pages": [{
             "title": "설비 현황", "address": "https://mes.example.invalid/equipment",
             "headings": ["3라인"],
-            "tables": [{"caption": "설비", "head": ["설비", "상태"], "rows": [["P13", "가동"]], "more": 0}],
+            "tables": [{"caption": "설비", "head": ["설비", "상태"], "rows": [["P91", "가동"]], "more": 0}],
             "text": "이번 주 점검 2건"
         }]
     })

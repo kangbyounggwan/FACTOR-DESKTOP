@@ -72,7 +72,7 @@ WHERE d.SITE_CODE=%s AND d.PLANT_ID IN (%s,%s,%s) AND d.WORKDAY=%s AND d.LINE_ID
 """
 SPC_COUNT = """SELECT COUNT_BIG(*) AS n,
  COUNT_BIG(CASE WHEN LTRIM(RTRIM(d.IS_FAIL))='Y' OR LTRIM(RTRIM(d.IS_OVER))='Y' THEN 1 END) AS ng,
- COUNT_BIG(CASE WHEN LTRIM(RTRIM(d.IS_FAIL))='Y' THEN 1 END) AS ngyn """ + JOIN
+ COUNT_BIG(CASE WHEN LTRIM(RTRIM(d.IS_FAIL))='Y' THEN 1 END) AS fail_rows """ + JOIN
 
 # Aggregate before joining the latest revision of the item master. Never fetch part,
 # lot, operator, specification or measured values. A missing item must not erase an NG.
@@ -110,8 +110,8 @@ def inspection(cur, stamp, line):
     if len(rows) != 1:
         return {"status": "changed"}
     n, ng = val(rows[0], 0, "n"), val(rows[0], 1, "ng")
-    ngyn = val(rows[0], 2, "ngyn")
-    if not ngyn <= ng <= n:
+    fail_rows = val(rows[0], 2, "fail_rows")
+    if not fail_rows <= ng <= n:
         return {"status": "changed"}
     if not n:
         return {"status": "empty"}
@@ -127,11 +127,11 @@ def inspection(cur, stamp, line):
         ov_only += extra
         if bad:
             items[label(part["item_name"] if isinstance(part, dict) else part[2])] += bad
-    if checked != n or sum(items.values()) != ng or ngyn + ov_only != ng:
+    if checked != n or sum(items.values()) != ng or fail_rows + ov_only != ng:
         return {"status": "changed"}
     if len(items) > 128:
         return {"status": "too_many"}
-    return {"status": "verified", "total": n, "value": ng, "ngyn": ngyn, "ov_only": ov_only,
+    return {"status": "verified", "total": n, "value": ng, "fail_rows": fail_rows, "ov_only": ov_only,
             "items": dict(sorted(items.items(), key=lambda x: (-x[1], x[0])))}
 
 
@@ -157,7 +157,7 @@ def render(metrics, reasons):
             text = f'생산 목표량은 {row["value"]:,}개입니다. 교대별 계획을 합산해 검산했습니다.'
         else:
             text = f'검사 상세 {row["total"]:,}건 중 리포트 기준 NG는 {row["value"]:,}건입니다.'
-            text += f' NGYN이 Y인 {row["ngyn"]:,}건과 OVYN만 Y인 {row["ov_only"]:,}건을 합산했습니다.'
+            text += f' IS_FAIL이 Y인 {row["fail_rows"]:,}건과 IS_OVER만 Y인 {row["ov_only"]:,}건을 합산했습니다.'
             if not row["value"]:
                 text += " NG로 등록된 항목이 없습니다."
             for name, count in row["items"].items():

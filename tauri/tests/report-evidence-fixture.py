@@ -163,7 +163,7 @@ def direct_checks():
         db.executescript(statements[1])
         result = workday.inspection(Cursor(db), "2026-11-25", "P91A")
         assert result["status"] == "verified"
-        assert (result["value"], result["ngyn"], result["ov_only"]) == (14, 9, 5)
+        assert (result["value"], result["fail_rows"], result["ov_only"]) == (14, 9, 5)
         assert list(result["items"].values()) == points[1]
     return target, result
 
