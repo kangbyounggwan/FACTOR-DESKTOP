@@ -32,7 +32,10 @@ export function DesktopAppChatPanel(chat: DesktopAppChatPanelProps) {
         value={input}
         onChange={setInput}
         onSubmit={handleSubmit}
-        isLoading={isLoading}
+        isLoading={chat.isGenerating}
+        disabled={isLoading && !chat.isGenerating}
+        queue={chat.messageQueue}
+        onStop={chat.stopGeneration}
       />
     </div>
   );
@@ -61,7 +64,7 @@ function DesktopAppChatSplash({
               <div className="text-sm font-semibold text-foreground">
                 한국어로 자유롭게 물어보세요
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="ui-caption leading-relaxed">
                 현재 열려 있는 페이지를 참고해 설비 상태, 알람, 생산 지표를 답변합니다.
               </p>
             </div>
@@ -75,10 +78,12 @@ function DesktopAppChatSplash({
             value={input}
             onChange={(e) => onChange(e.target.value)}
             placeholder="어떤 도움을 드릴까요?"
+            aria-label="질문 입력"
             disabled={isLoading}
             rows={3}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === "Enter" && !e.shiftKey && !isLoading && input.trim()) {
                 e.preventDefault();
                 onSubmit(e as unknown as React.FormEvent);
               }
@@ -91,6 +96,7 @@ function DesktopAppChatSplash({
               size="icon"
               disabled={isLoading || !input.trim()}
               className="h-8 w-8 rounded-lg"
+              aria-label="전송"
             >
               {isLoading ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -101,7 +107,7 @@ function DesktopAppChatSplash({
           </div>
         </div>
 
-        <div className="mt-3 flex items-start gap-2 text-[11px] leading-relaxed text-muted-foreground">
+        <div className="mt-3 flex items-start gap-2 ui-micro leading-relaxed">
           <Cable className="mt-0.5 h-3 w-3 flex-shrink-0 text-emerald-500" />
           <span>현재 페이지 인식은 허용된 FACTOR 도메인에서만 자동 첨부됩니다.</span>
         </div>

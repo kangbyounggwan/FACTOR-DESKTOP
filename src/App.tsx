@@ -25,6 +25,7 @@ import { AuthProvider, ProtectedRoute } from "@/features/auth";
 // 자유롭게 import 하되, **페이지 레이아웃은 데스크탑 책임**.
 import { DesktopShell } from "@desktop/components/DesktopShell";
 import { UpdateBanner } from "@desktop/components/UpdateBanner";
+import { ErrorBoundary } from "@desktop/components/ErrorBoundary";
 import ChatPage from "@desktop/pages/chat/ChatPage";
 const ChatPopupPage = lazy(() => import("@desktop/pages/chat/ChatPopupPage"));
 import LoginPage from "@desktop/pages/auth/LoginPage";
@@ -38,6 +39,16 @@ const ZoneDetailPage = lazy(() => import("@desktop/pages/monitoring/ZoneDetailPa
 const SettingsPage = lazy(() => import("@desktop/pages/settings/SettingsPage"));
 // 리포트 앱 — 보고서 관리(설정에서 분리한 독립 페이지, Figma 기획 반영).
 const ReportsPage = lazy(() => import("@desktop/pages/reports/ReportsPage"));
+// 가공 부하 이상탐지 — 대시보드(설비별 현황 표, L1) → 설비 세부(L2 스택 페이지) · 시각별 조회(GridStack) + 실시간 플릿(B1/B2).
+// leaf 는 FE(anomaly-eye-monitor) 공유, 페이지는 데스크탑 소유 (R1/R6).
+const AnomalyDashboardPage = lazy(() => import("@desktop/pages/anomaly/AnomalyDashboardPage"));
+const AnomalyMachineMonitorPage = lazy(() => import("@desktop/pages/anomaly/AnomalyMachineMonitorPage"));
+const AnomalyQueryPage = lazy(() => import("@desktop/pages/anomaly/AnomalyQueryPage"));
+const AnomalyHeatMachinesPage = lazy(() => import("@desktop/pages/anomaly/AnomalyHeatMachinesPage"));
+const AnomalyHeatGridPage = lazy(() => import("@desktop/pages/anomaly/AnomalyHeatGridPage"));
+const AnomalyHeatTrendPage = lazy(() => import("@desktop/pages/anomaly/AnomalyHeatTrendPage"));
+const AnomalyFleetPage = lazy(() => import("@desktop/pages/anomaly/AnomalyFleetPage"));
+const AnomalyMachinePage = lazy(() => import("@desktop/pages/anomaly/AnomalyMachinePage"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -75,9 +86,11 @@ const App = () => (
             <Route
               path="/chat-popup"
               element={
-                <Suspense fallback={<PageLoader />}>
-                  <ChatPopupPage />
-                </Suspense>
+                <ErrorBoundary label="채팅 팝업">
+                  <Suspense fallback={<PageLoader />}>
+                    <ChatPopupPage />
+                  </Suspense>
+                </ErrorBoundary>
               }
             />
 
@@ -85,7 +98,12 @@ const App = () => (
             <Route
               element={
                 <DesktopShell>
-                  <Outlet />
+                  {/* 렌더 예외 시 본문만 대체 — 셸(상단바/사이드바)은 유지되어
+                      사용자가 다른 화면으로 탈출할 수 있다. (UX 감사: 이전엔
+                      ErrorBoundary 0개라 예외 1건에 전체 백화면) */}
+                  <ErrorBoundary>
+                    <Outlet />
+                  </ErrorBoundary>
                 </DesktopShell>
               }
             >
@@ -152,6 +170,91 @@ const App = () => (
                   <ProtectedRoute>
                     <Suspense fallback={<PageLoader />}>
                       <ReportsPage />
+                    </Suspense>
+                  </ProtectedRoute>
+                }
+              />
+              {/* 가공 부하 이상탐지 — 모니터링 3화면 + 실시간 플릿(/anomaly/live). 로그인 필요(설비 데이터). */}
+              <Route
+                path="/anomaly"
+                element={
+                  <ProtectedRoute>
+                    <Suspense fallback={<PageLoader />}>
+                      <AnomalyDashboardPage />
+                    </Suspense>
+                  </ProtectedRoute>
+                }
+              />
+              {/* 설비 없는 설비 화면 → 대시보드(설비 고르기는 표가 맡는다 — 2026-10-04 가공 스택, design.md §1.3) */}
+              <Route path="/anomaly/machines" element={<Navigate to="/anomaly" replace />} />
+              <Route
+                path="/anomaly/machines/:machineId"
+                element={
+                  <ProtectedRoute>
+                    <Suspense fallback={<PageLoader />}>
+                      <AnomalyMachineMonitorPage />
+                    </Suspense>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/anomaly/query"
+                element={
+                  <ProtectedRoute>
+                    <Suspense fallback={<PageLoader />}>
+                      <AnomalyQueryPage />
+                    </Suspense>
+                  </ProtectedRoute>
+                }
+              />
+              {/* 열처리 이상탐지 — 공정별 추이(첫 탭 #/anomaly/heat) · 공정별 이상률(바둑판) · 설비별(설비 상세 창) (MonitorNav '가공 | 열처리' 칩).
+                  2026-10-05 옛 첫 탭(부위 상태 화면) 삭제 · 같은 주소에 공정별 추이 */}
+              <Route
+                path="/anomaly/heat"
+                element={
+                  <ProtectedRoute>
+                    <Suspense fallback={<PageLoader />}>
+                      <AnomalyHeatTrendPage />
+                    </Suspense>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/anomaly/heat/machines"
+                element={
+                  <ProtectedRoute>
+                    <Suspense fallback={<PageLoader />}>
+                      <AnomalyHeatMachinesPage />
+                    </Suspense>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/anomaly/heat/grid"
+                element={
+                  <ProtectedRoute>
+                    <Suspense fallback={<PageLoader />}>
+                      <AnomalyHeatGridPage />
+                    </Suspense>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/anomaly/live"
+                element={
+                  <ProtectedRoute>
+                    <Suspense fallback={<PageLoader />}>
+                      <AnomalyFleetPage />
+                    </Suspense>
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/anomaly/live/:machineId"
+                element={
+                  <ProtectedRoute>
+                    <Suspense fallback={<PageLoader />}>
+                      <AnomalyMachinePage />
                     </Suspense>
                   </ProtectedRoute>
                 }
