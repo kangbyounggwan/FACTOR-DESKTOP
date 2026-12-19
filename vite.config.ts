@@ -40,6 +40,8 @@ export default defineConfig(() => ({
     },
   },
   plugins: [react()],
+  // tauri/ 의 Vue 화면까지 훑지 않도록 개발 서버가 읽을 시작 파일을 고정
+  optimizeDeps: { entries: ["index.html"] },
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "../anomaly-eye-monitor/src"),
