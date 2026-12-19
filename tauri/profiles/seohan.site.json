@@ -1,0 +1,5 @@
+{
+  "api": "https://reports.example.invalid/report/rapi",
+  "chat": "https://reports.example.invalid/report/chat-api",
+  "storage": "https://files.example.invalid"
+}

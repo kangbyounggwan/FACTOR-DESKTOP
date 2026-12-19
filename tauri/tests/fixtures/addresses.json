@@ -1,0 +1,207 @@
+{
+  "note": "Shared by the settings UI, build and Rust endpoint checks. Only the chat prefix accepts paths.",
+  "accept": [
+    {
+      "input": "  https://REPORT.intra:8443///  ",
+      "prefix": false,
+      "output": "https://report.intra:8443"
+    },
+    {
+      "input": "https://gateway.intra/chat-api/",
+      "prefix": true,
+      "output": "https://gateway.intra/chat-api"
+    },
+    {
+      "input": "https://gateway.intra",
+      "prefix": true,
+      "output": "https://gateway.intra"
+    },
+    {
+      "input": "https://report.intra:443",
+      "prefix": false,
+      "output": "https://report.intra"
+    },
+    {
+      "input": "\thttps://a.intra\r\n",
+      "prefix": false,
+      "output": "https://a.intra"
+    },
+    {
+      "input": "https://10.0.0.5:9000",
+      "prefix": false,
+      "output": "https://10.0.0.5:9000"
+    },
+    {
+      "input": "https://gateway.intra/a_b/c-d/v1.2",
+      "prefix": true,
+      "output": "https://gateway.intra/a_b/c-d/v1.2"
+    },
+    {
+      "input": "https://a/./b",
+      "prefix": true,
+      "output": "https://a/b"
+    }
+  ],
+  "reject": [
+    {
+      "input": "http://a",
+      "prefix": false
+    },
+    {
+      "input": "ftp://a",
+      "prefix": false
+    },
+    {
+      "input": "HTTPS://a",
+      "prefix": true
+    },
+    {
+      "input": "https://",
+      "prefix": false
+    },
+    {
+      "input": "https:/a",
+      "prefix": false
+    },
+    {
+      "input": "https://a/auth",
+      "prefix": false
+    },
+    {
+      "input": "https://a?token=1",
+      "prefix": false
+    },
+    {
+      "input": "https://a/b?",
+      "prefix": true
+    },
+    {
+      "input": "https://a/b#",
+      "prefix": true
+    },
+    {
+      "input": "https://a#x",
+      "prefix": false
+    },
+    {
+      "input": "https://b@a",
+      "prefix": false
+    },
+    {
+      "input": "https://u:p@a",
+      "prefix": false
+    },
+    {
+      "input": "https://tauri.localhost",
+      "prefix": false
+    },
+    {
+      "input": "https://TAURI.localhost",
+      "prefix": false
+    },
+    {
+      "input": "https://ipc.localhost",
+      "prefix": true
+    },
+    {
+      "input": "https://*.org",
+      "prefix": false
+    },
+    {
+      "input": "https://a\\b",
+      "prefix": false
+    },
+    {
+      "input": "https://a/../b",
+      "prefix": true
+    },
+    {
+      "input": "https://a/%61",
+      "prefix": true
+    },
+    {
+      "input": "https://a/b;c",
+      "prefix": true
+    },
+    {
+      "input": "https://a/b c",
+      "prefix": true
+    },
+    {
+      "input": "https://a b",
+      "prefix": false
+    },
+    {
+      "input": "https://a:99999",
+      "prefix": false
+    },
+    {
+      "input": "https://a/api/chat/v2/stream",
+      "prefix": true
+    },
+    {
+      "input": "https://a/api/reports/v1",
+      "prefix": true
+    },
+    {
+      "input": "https://a/x/api/reports/v1/y",
+      "prefix": true
+    },
+    {
+      "input": "https://a/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "prefix": true
+    },
+    {
+      "input": "https://a/a\u0001b",
+      "prefix": true
+    },
+    {
+      "input": "﻿https://a",
+      "prefix": false
+    },
+    {
+      "input": "https://a",
+      "prefix": false
+    },
+    {
+      "input": " https://a",
+      "prefix": false
+    },
+    {
+      "input": "https://a　",
+      "prefix": false
+    },
+    {
+      "input": "https://한글.intra",
+      "prefix": false
+    },
+    {
+      "input": "https:///report.intra",
+      "prefix": false
+    },
+    {
+      "input": "https://tauri.localhost.",
+      "prefix": false
+    },
+    {
+      "input": "https://ipc.localhost.",
+      "prefix": true
+    },
+    {
+      "input": "https://user:0",
+      "prefix": false
+    },
+    {
+      "input": "https://a//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////",
+      "prefix": true
+    },
+    {
+      "input": "https://report.intra?token=sensitive",
+      "prefix": false
+    },
+    {
+      "input": "https://a.invalid/app/*",
+      "prefix": true
+    }
+  ]
+}

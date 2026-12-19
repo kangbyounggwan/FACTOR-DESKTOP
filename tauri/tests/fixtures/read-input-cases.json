@@ -1,0 +1,18 @@
+[
+  {"name":"Korean and emoji","field":{"type":"string","minLength":1,"maxLength":3},"value":"공정⚙","accepted":true},
+  {"name":"optional not supplied","field":{"type":"string"},"accepted":true},
+  {"name":"optional unsupported","field":{"type":"object"},"accepted":false},
+  {"name":"unsupported pattern","field":{"type":"string","pattern":"^a"},"value":"apple","accepted":false},
+  {"name":"unsupported list enum","field":{"type":"integer","enum":[{},1]},"value":1,"accepted":false},
+  {"name":"wrong const type","field":{"type":"boolean","const":1},"value":true,"accepted":false},
+  {"name":"wrong enum type","field":{"type":"integer","enum":[true]},"value":1,"accepted":false},
+  {"name":"valid number","field":{"type":"number","exclusiveMinimum":0,"minimum":0,"maximum":100},"value":3.25,"accepted":true},
+  {"name":"zero excluded","field":{"type":"integer","exclusiveMinimum":0},"value":0,"accepted":false},
+  {"name":"control","field":{"type":"string"},"value":"검사\t항목","accepted":false},
+  {"name":"hidden","field":{"type":"string"},"value":"검사‎값","accepted":false},
+  {"name":"floating bound","field":{"type":"number","maximum":3.5},"value":1,"accepted":false},
+  {"name":"negative length","field":{"type":"string","maxLength":-1},"accepted":false},
+  {"name":"nonportable integer","field":{"type":"number","maximum":9007199254740992},"value":2,"accepted":false},
+  {"name":"duplicate required","field":{"type":"boolean"},"value":true,"required":["x","x"],"accepted":false},
+  {"name":"exact literal","field":{"type":"string","const":"계획"},"value":"계획","accepted":true}
+]

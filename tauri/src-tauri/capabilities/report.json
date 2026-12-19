@@ -1,0 +1,6 @@
+{
+  "identifier":"report",
+  "description":"Report events and the native transport for the fixed Seohan ERP endpoints only.",
+  "webviews":["report"],
+  "permissions":["allow-report-event","allow-site-fetch","allow-site-cancel","allow-report-issue-photo","allow-field-verify"]
+}

@@ -1,0 +1,12 @@
+{
+  "track": "cloud",
+  "name": "FACTOR Cloud",
+  "mode": "multi_tenant",
+  "auth": "oauth",
+  "identifier": "kr.io.factor.workspace.cloud",
+  "product": "FACTOR Cloud",
+  "api": null,
+  "chat": null,
+  "anomaly": null,
+  "approved": []
+}

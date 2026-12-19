@@ -1,0 +1,13 @@
+# FACTOR common chat and the optional loopback launcher. Tested with CPython 3.10.
+anthropic==0.97.0
+cryptography==46.0.3
+fastapi==0.115.0
+httpx==0.28.1
+langchain-core==1.2.8
+langgraph==1.0.4
+langgraph-checkpoint==3.0.1
+langgraph-prebuilt==1.0.5
+langgraph-sdk==0.2.15
+pydantic==2.11.7
+python-dotenv==1.2.2
+uvicorn==0.49.0

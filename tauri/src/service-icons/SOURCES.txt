@@ -1,0 +1,51 @@
+Product icons identify the respective services. All brands and trademarks belong to their owners.
+FACTOR and the built-in calculator are local assets.
+The SVGL collection is distributed under the MIT license.
+
+drive.svg  https://www.gstatic.com/images/branding/productlogos/drive_2026/v2/web/192px.svg
+figma.svg  https://svgl.app/library/figma.svg
+sheets.svg  https://www.gstatic.com/images/branding/productlogos/sheets_2026q3/v1/web/192px.svg
+docs.svg  https://www.gstatic.com/images/branding/productlogos/docs_2026/v2/web/192px.svg
+slides.svg  https://www.gstatic.com/images/branding/productlogos/slides_2026/v2/web/192px.svg
+gmail.svg  https://www.gstatic.com/images/branding/productlogos/gmail_2026/v2/web/192px.svg
+calendar.svg  https://www.gstatic.com/images/branding/productlogos/calendar_2026/v2/web/192px.svg
+chat.svg  https://www.gstatic.com/images/branding/productlogos/chat_2026/v2/web/192px.svg
+tasks.svg  https://www.gstatic.com/images/branding/productlogos/tasks_2026/v2/web/192px.svg
+people.png  https://www.gstatic.com/images/branding/product/2x/contacts_2022_96dp.png
+canva.svg  https://svgl.app/library/canva.svg
+slack.svg  https://svgl.app/library/slack.svg
+notion.svg  https://svgl.app/library/notion.svg
+office.svg  https://www.microsoft.com/content/dam/microsoft/bade/images/icons/en-us/m365-app-icons-fy26/Copilot-Icon-FY26.svg
+atlassian.svg  https://svgl.app/library/atlassian.svg
+linear.svg  https://svgl.app/library/linear.svg
+asana.svg  https://svgl.app/library/asana-logo.svg
+github.svg  https://svgl.app/library/github_light.svg
+supabase.svg  https://svgl.app/library/supabase.svg
+sentry.svg  https://svgl.app/library/sentry.svg
+learn.png  https://learn.microsoft.com/media/logos/logo-ms-social.png
+cloudflare.svg  https://svgl.app/library/cloudflare.svg
+claude.svg  https://svgl.app/library/claude-ai-icon.svg
+openai.svg  https://svgl.app/library/openai.svg
+monogpt.png  https://monogpt.kr/icon.png (resized to 96 px)
+
+MIT License
+
+Copyright (c) 2022 Pablo Hdez
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

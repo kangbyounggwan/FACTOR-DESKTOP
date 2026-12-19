@@ -1,0 +1,30 @@
+{
+  "schema": {
+    "type": "object",
+    "properties": {
+      "line": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 500,
+        "title": "생산 라인"
+      }
+    },
+    "required": [
+      "line"
+    ],
+    "additionalProperties": false
+  },
+  "proposal": {
+    "type": "desktop_tool_call",
+    "payload": {
+      "version": 1,
+      "callId": "read-rate-01",
+      "server": "서한 테스트",
+      "tool": "read.rate",
+      "schemaHash": "dd77a1567bc7d8f113a6ec96abced7c17d3b78b4d061f77445b047c545614164",
+      "arguments": {
+        "line": 3
+      }
+    }
+  }
+}

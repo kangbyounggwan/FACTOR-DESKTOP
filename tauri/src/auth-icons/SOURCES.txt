@@ -1,0 +1,26 @@
+Company names and marks belong to their owners. For sign-in identification only.
+
+@iconify-json/logos 1.2.21 (CC0)
+https://github.com/gilbarbara/logos
+@iconify-json/simple-icons 1.2.107 (CC0-1.0)
+https://github.com/simple-icons/simple-icons
+
+google.svg = logos:google-icon
+azure.svg = logos:microsoft-icon
+apple.svg = logos:apple
+kakao.svg = simple-icons:kakaotalk
+naver.svg = simple-icons:naver
+facebook.svg = logos:facebook
+linkedin.svg = logos:linkedin-icon
+discord.svg = logos:discord-icon
+gitlab.svg = logos:gitlab-icon
+bitbucket.svg = logos:bitbucket
+spotify.svg = logos:spotify-icon
+twitch.svg = logos:twitch
+twitter.svg = logos:x
+zoom.svg = logos:zoom-icon
+keycloak.svg = simple-icons:keycloak
+workos.svg = logos:workos-icon
+snapchat.svg = simple-icons:snapchat
+fly.svg = logos:fly-icon
+line.svg = simple-icons:line

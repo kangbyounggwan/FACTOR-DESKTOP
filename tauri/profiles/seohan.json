@@ -1,0 +1,12 @@
+{
+  "track": "seohan",
+  "name": "서한",
+  "mode": "on_prem",
+  "auth": "groupware",
+  "identifier": "kr.io.factor.workspace.seohan",
+  "product": "FACTOR Seohan",
+  "api": null,
+  "chat": null,
+  "anomaly": null,
+  "approved": []
+}
